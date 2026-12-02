@@ -5,6 +5,7 @@ import { usePlatformAuth } from '../auth/platformAuthContext';
 import { platformErrorMessage } from '../api/platformAxios';
 import Btn from '../../components/ui/Btn';
 import AuthCard from './AuthCard';
+import PasswordInput from '../components/PasswordInput';
 import { inputStyle, labelStyle, errorBox } from '../components/styles';
 
 // Two steps: email + password, then the 6-digit code emailed to the user.
@@ -72,8 +73,8 @@ export default function PlatformLogin() {
           </div>
           <div>
             <label style={labelStyle} htmlFor="pf-password">Password</label>
-            <input id="pf-password" type="password" autoComplete="current-password" required value={password}
-              onChange={(e) => setPassword(e.target.value)} style={inputStyle} />
+            <PasswordInput id="pf-password" autoComplete="current-password" required value={password}
+              onChange={(e) => setPassword(e.target.value)} />
           </div>
           {error && <div style={errorBox}>{error}</div>}
           <Btn type="submit" variant="primary" disabled={busy || !email || !password}>
