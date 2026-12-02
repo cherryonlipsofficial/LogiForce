@@ -7,7 +7,10 @@
  * Before platform roles existed a platform user had `role: 'owner'|'support'`
  * and `status: 'active'|'disabled'`. This sets `roleKey` (platform_owner /
  * platform_support) and `isActive` from them and removes the old fields.
- * Users that already have a roleKey are left alone, so it is safe to run again.
+ * A user that already has a roleKey but no stored isActive (for example a
+ * roleKey added by hand) gets isActive from `status` the same way; without it
+ * the user can sign in but every page sends them back to the login page.
+ * Users with both fields are left alone, so it is safe to run again.
  *
  * Run `npm run platform:seed` first so both roles exist. Touches only the
  * platform_users collection of the platform database; never a company database.
@@ -25,7 +28,8 @@ const LEGACY_ROLE_MAP = Object.freeze({ owner: PLATFORM_OWNER_ROLE_KEY, support:
 
 /** The new fields for one legacy user document, or null if it needs nothing. */
 const planUser = (doc) => {
-  if (doc.roleKey) return null;
+  const hasActive = typeof doc.isActive === 'boolean';
+  if (doc.roleKey) return hasActive ? null : { isActive: doc.status !== 'disabled' };
   const roleKey = LEGACY_ROLE_MAP[doc.role];
   if (!roleKey) return { error: `unknown old role "${doc.role}"` };
   return { roleKey, isActive: doc.status !== 'disabled' };
@@ -38,7 +42,9 @@ const migratePlatformUsers = async ({ apply = false, log = console.log } = {}) =
   if (missing.length) throw new Error(`platform role(s) missing: ${missing.join(', ')}. Run npm run platform:seed first.`);
 
   // Raw collection: the schema no longer has `role` / `status`.
-  const docs = await PlatformUser.collection.find({ roleKey: { $exists: false } }).toArray();
+  const docs = await PlatformUser.collection.find({
+    $or: [{ roleKey: { $exists: false } }, { isActive: { $not: { $type: 'bool' } } }],
+  }).toArray();
   const summary = { changed: 0, skipped: 0, errors: 0 };
   for (const doc of docs) {
     const plan = planUser(doc);
@@ -48,11 +54,12 @@ const migratePlatformUsers = async ({ apply = false, log = console.log } = {}) =
       log(`  ${doc.email}: ${plan.error}; left alone`);
       continue;
     }
-    log(`  ${doc.email}: role ${doc.role} → ${plan.roleKey}, ${plan.isActive ? 'active' : 'inactive'}`);
+    const roleNote = plan.roleKey ? `role ${doc.role} → ${plan.roleKey}` : `role ${doc.roleKey} (unchanged)`;
+    log(`  ${doc.email}: ${roleNote}, ${plan.isActive ? 'active' : 'inactive'}`);
     summary.changed += 1;
     if (!apply) continue;
     await PlatformUser.collection.updateOne(
-      { _id: doc._id, roleKey: { $exists: false } },
+      { _id: doc._id, roleKey: doc.roleKey ?? { $exists: false } },
       { $set: plan, $unset: { role: '', status: '' } }
     );
     await PlatformAuditLog.record({
@@ -61,7 +68,7 @@ const migratePlatformUsers = async ({ apply = false, log = console.log } = {}) =
       targetType: 'PlatformUser',
       targetId: doc._id,
       targetKey: doc.email,
-      before: { role: doc.role, status: doc.status },
+      before: { role: doc.role, status: doc.status, roleKey: doc.roleKey, isActive: doc.isActive },
       after: plan,
     });
   }

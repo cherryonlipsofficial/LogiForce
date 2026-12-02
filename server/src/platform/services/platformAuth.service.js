@@ -89,6 +89,24 @@ const publicUser = (user, access) => ({
 
 const userActor = (user) => ({ userId: user._id, email: user.email });
 
+/**
+ * True only when isActive: true is stored on the user. A Mongoose document
+ * fills in the schema default (true) for a record saved without the field (an
+ * account from before platform roles), but protectPlatform reads the stored
+ * value, so such a user would sign in and then be sent back to the login page
+ * by the first request. Sign-in uses the same rule, and says what to run.
+ */
+const isStoredActive = (user) => {
+  if (!user || user.isActive !== true) return false;
+  if (typeof user.$isDefault === 'function' && user.$isDefault('isActive')) {
+    logger.warn('Platform user has no stored isActive; run npm run platform:migrate-users -- --apply', {
+      userId: String(user._id),
+    });
+    return false;
+  }
+  return true;
+};
+
 const signPlatformToken = (user) => jwt.sign(
   { sub: String(user._id), tv: user.tokenVersion ?? 0 },
   getPlatformJwtSecret(),
@@ -153,7 +171,7 @@ const login = async ({ email, password, req }) => {
 
   // Always one bcrypt comparison, whether or not the email exists.
   const passwordOk = await bcrypt.compare(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
-  if (!user || !passwordOk || user.isActive !== true) {
+  if (!user || !passwordOk || !isStoredActive(user)) {
     logger.warn('Platform login failed', { email: emailNorm, ip: req?.ip });
     throw invalidCredentials();
   }
@@ -245,7 +263,7 @@ const verifyOtp = async ({ challengeToken, code, req }) => {
   if (!consumed) throw otpInvalid(); // already used
 
   const user = await PlatformUser.findById(challenge.userId);
-  if (!user || user.isActive !== true) throw otpInvalid();
+  if (!isStoredActive(user)) throw otpInvalid();
 
   await PlatformUser.updateOne({ _id: user._id }, { $set: { lastLoginAt: now } });
   user.lastLoginAt = now;
@@ -294,7 +312,7 @@ const resendOtp = async ({ challengeToken, req }) => {
   }
 
   const user = await PlatformUser.findById(challenge.userId);
-  if (!user || user.isActive !== true) {
+  if (!isStoredActive(user)) {
     await PlatformLoginChallenge.deleteOne({ _id: challenge._id });
     throw otpInvalid();
   }
