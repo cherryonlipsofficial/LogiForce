@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { Link, useNavigate } from 'react-router-dom';
 import { registerWithOtp } from '../api/authApi';
 import toast from 'react-hot-toast';
+import PasswordInput from '../components/ui/PasswordInput';
 
 const wrapperStyle = {
   minHeight: '100vh',
@@ -107,8 +108,7 @@ export default function Register() {
 
           <div style={{ marginBottom: 20 }}>
             <label style={labelStyle}>Password</label>
-            <input
-              type="password"
+            <PasswordInput
               {...register('password', {
                 required: 'Password is required',
                 minLength: { value: 8, message: 'At least 8 characters' },

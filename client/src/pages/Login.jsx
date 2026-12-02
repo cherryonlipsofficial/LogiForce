@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import toast from 'react-hot-toast';
+import PasswordInput from '../components/ui/PasswordInput';
 
 const Login = () => {
   const { login } = useAuth();
@@ -180,8 +181,7 @@ const Login = () => {
                   Forgot password?
                 </Link>
               </div>
-              <input
-                type="password"
+              <PasswordInput
                 {...register('password', { required: 'Password is required' })}
                 placeholder="Enter your password"
                 style={{ width: '100%', height: 40, fontSize: 13 }}

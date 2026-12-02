@@ -6,6 +6,7 @@ import { platformErrorMessage } from '../api/platformAxios';
 import Btn from '../../components/ui/Btn';
 import LoadingSpinner from '../../components/ui/LoadingSpinner';
 import AuthCard from './AuthCard';
+import PasswordInput from '../../components/ui/PasswordInput';
 import { inputStyle, labelStyle, errorBox, okBox } from '../components/styles';
 
 const MIN_LENGTH = 12; // same rule as the server (PlatformUser MIN_PASSWORD_LENGTH)
@@ -67,13 +68,13 @@ export default function PlatformSetPassword() {
         <input type="email" autoComplete="username" value={data?.email || ''} readOnly hidden />
         <div>
           <label style={labelStyle} htmlFor="pf-new">New password</label>
-          <input id="pf-new" type="password" autoComplete="new-password" required value={password}
+          <PasswordInput id="pf-new" autoComplete="new-password" required value={password}
             onChange={(e) => setPassword(e.target.value)} style={inputStyle} />
           {tooShort && <div style={{ fontSize: 11, color: '#f87171', marginTop: 4 }}>At least {MIN_LENGTH} characters</div>}
         </div>
         <div>
           <label style={labelStyle} htmlFor="pf-confirm">Confirm password</label>
-          <input id="pf-confirm" type="password" autoComplete="new-password" required value={confirm}
+          <PasswordInput id="pf-confirm" autoComplete="new-password" required value={confirm}
             onChange={(e) => setConfirm(e.target.value)} style={inputStyle} />
           {mismatch && <div style={{ fontSize: 11, color: '#f87171', marginTop: 4 }}>Passwords don&apos;t match</div>}
         </div>

@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { getProfile, updateProfile, changePassword, updatePreferences } from '../api/authApi';
 import PasswordStrengthBar from '../components/settings/PasswordStrengthBar';
 import { useBreakpoint } from '../hooks/useBreakpoint';
+import PasswordInput from '../components/ui/PasswordInput';
 
 const AVATAR_COLORS = [
   { name: 'blue', bg: 'rgba(79,142,247,0.15)', border: 'rgba(79,142,247,0.35)', text: '#4f8ef7' },
@@ -362,9 +363,6 @@ const PersonalInfoForm = ({ profile, updateUser, queryClient }) => {
 /* ── Change Password Section ── */
 const ChangePasswordSection = () => {
   const [expanded, setExpanded] = useState(false);
-  const [showCurrent, setShowCurrent] = useState(false);
-  const [showNew, setShowNew] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
 
   const { register, handleSubmit, watch, reset, setError, formState: { errors } } = useForm({
     defaultValues: { currentPassword: '', newPassword: '', confirmPassword: '' },
@@ -378,9 +376,6 @@ const ChangePasswordSection = () => {
       toast.success('Password changed successfully');
       reset();
       setExpanded(false);
-      setShowCurrent(false);
-      setShowNew(false);
-      setShowConfirm(false);
     },
     onError: (err) => {
       const msg = err?.response?.data?.message || 'Failed to change password';
@@ -399,22 +394,6 @@ const ChangePasswordSection = () => {
   const handleCancel = () => {
     reset();
     setExpanded(false);
-    setShowCurrent(false);
-    setShowNew(false);
-    setShowConfirm(false);
-  };
-
-  const toggleStyle = {
-    fontSize: 11,
-    color: 'var(--accent)',
-    background: 'none',
-    border: 'none',
-    cursor: 'pointer',
-    padding: 0,
-    position: 'absolute',
-    right: 10,
-    top: '50%',
-    transform: 'translateY(-50%)',
   };
 
   return (
@@ -440,51 +419,33 @@ const ChangePasswordSection = () => {
         <form onSubmit={handleSubmit(onSubmit)} style={{ marginTop: 16 }}>
           <div style={{ marginBottom: 14, position: 'relative' }}>
             <label style={labelStyle}>Current password *</label>
-            <div style={{ position: 'relative' }}>
-              <input
-                type={showCurrent ? 'text' : 'password'}
-                style={{ ...inputStyle, paddingRight: 50, borderColor: errors.currentPassword ? '#f87171' : undefined }}
-                {...register('currentPassword', { required: 'Current password is required' })}
-              />
-              <button type="button" onClick={() => setShowCurrent(!showCurrent)} style={toggleStyle}>
-                {showCurrent ? 'Hide' : 'Show'}
-              </button>
-            </div>
+            <PasswordInput
+              style={{ ...inputStyle, borderColor: errors.currentPassword ? '#f87171' : undefined }}
+              {...register('currentPassword', { required: 'Current password is required' })}
+                        />
             {errors.currentPassword && <div style={{ fontSize: 11, color: '#f87171', marginTop: 4 }}>{errors.currentPassword.message}</div>}
           </div>
           <div style={{ marginBottom: 14 }}>
             <label style={labelStyle}>New password *</label>
-            <div style={{ position: 'relative' }}>
-              <input
-                type={showNew ? 'text' : 'password'}
-                style={{ ...inputStyle, paddingRight: 50, borderColor: errors.newPassword ? '#f87171' : undefined }}
-                {...register('newPassword', {
-                  required: 'New password is required',
-                  minLength: { value: 8, message: 'Must be at least 8 characters' },
-                })}
-              />
-              <button type="button" onClick={() => setShowNew(!showNew)} style={toggleStyle}>
-                {showNew ? 'Hide' : 'Show'}
-              </button>
-            </div>
+            <PasswordInput
+              style={{ ...inputStyle, borderColor: errors.newPassword ? '#f87171' : undefined }}
+              {...register('newPassword', {
+                required: 'New password is required',
+                minLength: { value: 8, message: 'Must be at least 8 characters' },
+              })}
+                        />
             {errors.newPassword && <div style={{ fontSize: 11, color: '#f87171', marginTop: 4 }}>{errors.newPassword.message}</div>}
             <PasswordStrengthBar password={newPassword || ''} />
           </div>
           <div style={{ marginBottom: 18 }}>
             <label style={labelStyle}>Confirm new password *</label>
-            <div style={{ position: 'relative' }}>
-              <input
-                type={showConfirm ? 'text' : 'password'}
-                style={{ ...inputStyle, paddingRight: 50, borderColor: errors.confirmPassword ? '#f87171' : undefined }}
-                {...register('confirmPassword', {
-                  required: 'Please confirm your new password',
-                  validate: (val) => val === newPassword || 'Passwords do not match',
-                })}
-              />
-              <button type="button" onClick={() => setShowConfirm(!showConfirm)} style={toggleStyle}>
-                {showConfirm ? 'Hide' : 'Show'}
-              </button>
-            </div>
+            <PasswordInput
+              style={{ ...inputStyle, borderColor: errors.confirmPassword ? '#f87171' : undefined }}
+              {...register('confirmPassword', {
+                required: 'Please confirm your new password',
+                validate: (val) => val === newPassword || 'Passwords do not match',
+              })}
+                        />
             {errors.confirmPassword && <div style={{ fontSize: 11, color: '#f87171', marginTop: 4 }}>{errors.confirmPassword.message}</div>}
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>

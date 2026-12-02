@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useForm } from 'react-hook-form';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -6,6 +5,7 @@ import toast from 'react-hot-toast';
 import { createUser } from '../../api/usersApi';
 import RoleSelect from './RoleSelect';
 import PasswordStrengthBar from './PasswordStrengthBar';
+import PasswordInput from '../ui/PasswordInput';
 
 const inputStyle = {
   width: '100%',
@@ -35,8 +35,6 @@ const errorStyle = {
 
 export default function AddUserModal({ onClose, onSuccess }) {
   const queryClient = useQueryClient();
-  const [showPw, setShowPw] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
 
   const {
     register,
@@ -159,25 +157,13 @@ export default function AddUserModal({ onClose, onSuccess }) {
             {/* Password */}
             <div>
               <label style={labelStyle}>Password</label>
-              <div style={{ position: 'relative' }}>
-                <input
-                  type={showPw ? 'text' : 'password'}
-                  {...register('password', {
-                    required: 'Password is required',
-                    minLength: { value: 8, message: 'Password must be at least 8 characters' },
-                  })}
-                  style={{ ...inputStyle, paddingRight: 56 }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPw(!showPw)}
-                  style={{
-                    position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)',
-                    background: 'none', border: 'none', fontSize: 11, color: 'var(--text3)',
-                    cursor: 'pointer',
-                  }}
-                >{showPw ? 'Hide' : 'Show'}</button>
-              </div>
+              <PasswordInput
+                {...register('password', {
+                  required: 'Password is required',
+                  minLength: { value: 8, message: 'Password must be at least 8 characters' },
+                })}
+                style={inputStyle}
+              />
               <PasswordStrengthBar password={watchedPassword || ''} />
               {errors.password && <div style={errorStyle}>{errors.password.message}</div>}
             </div>
@@ -185,25 +171,13 @@ export default function AddUserModal({ onClose, onSuccess }) {
             {/* Confirm password */}
             <div>
               <label style={labelStyle}>Confirm password</label>
-              <div style={{ position: 'relative' }}>
-                <input
-                  type={showConfirm ? 'text' : 'password'}
-                  {...register('confirmPassword', {
-                    required: 'Please confirm your password',
-                    validate: (val) => val === watchedPassword || 'Passwords do not match',
-                  })}
-                  style={{ ...inputStyle, paddingRight: 56 }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirm(!showConfirm)}
-                  style={{
-                    position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)',
-                    background: 'none', border: 'none', fontSize: 11, color: 'var(--text3)',
-                    cursor: 'pointer',
-                  }}
-                >{showConfirm ? 'Hide' : 'Show'}</button>
-              </div>
+              <PasswordInput
+                {...register('confirmPassword', {
+                  required: 'Please confirm your password',
+                  validate: (val) => val === watchedPassword || 'Passwords do not match',
+                })}
+                style={inputStyle}
+              />
               {errors.confirmPassword && <div style={errorStyle}>{errors.confirmPassword.message}</div>}
             </div>
             {/* Activation notice */}
