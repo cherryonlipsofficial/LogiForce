@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { sendOtp, verifyOtp } from '../api/authApi';
 import toast from 'react-hot-toast';
+import PasswordInput from '../components/ui/PasswordInput';
 
 const wrapperStyle = {
   minHeight: '100vh',
@@ -176,8 +177,7 @@ export default function VerifyOtp() {
           {requiresPassword && (
             <div style={{ marginBottom: 18 }}>
               <label style={labelStyle}>New password</label>
-              <input
-                type="password"
+              <PasswordInput
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="At least 8 characters"

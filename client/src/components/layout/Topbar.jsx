@@ -10,6 +10,7 @@ import axiosInstance from '../../api/axiosInstance';
 import { getNotifications, getUnreadCount, markAsRead, markAllAsRead, getPendingApprovals } from '../../api/notificationsApi';
 import Modal from '../ui/Modal';
 import Btn from '../ui/Btn';
+import PasswordInput from '../ui/PasswordInput';
 import PermissionGate from '../ui/PermissionGate';
 import NotificationPanel from './NotificationPanel';
 
@@ -182,27 +183,24 @@ const ChangePasswordModal = ({ onClose }) => {
       <form onSubmit={handleSubmit}>
         <div style={{ marginBottom: 14 }}>
           <label style={labelStyle}>Current password</label>
-          <input
+          <PasswordInput
             style={inputStyle}
-            type="password"
             value={form.currentPassword}
             onChange={(e) => setForm({ ...form, currentPassword: e.target.value })}
           />
         </div>
         <div style={{ marginBottom: 14 }}>
           <label style={labelStyle}>New password</label>
-          <input
+          <PasswordInput
             style={inputStyle}
-            type="password"
             value={form.newPassword}
             onChange={(e) => setForm({ ...form, newPassword: e.target.value })}
           />
         </div>
         <div style={{ marginBottom: 18 }}>
           <label style={labelStyle}>Confirm new password</label>
-          <input
+          <PasswordInput
             style={inputStyle}
-            type="password"
             value={form.confirmPassword}
             onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
           />

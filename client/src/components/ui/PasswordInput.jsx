@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { inputStyle } from './styles';
 
 // Password field with an eye button that toggles the value between hidden and visible.
+// Drop-in replacement for <input type="password">: every other prop (including the ref
+// from react-hook-form's register()) is passed straight to the underlying input.
 export default function PasswordInput({ style, ...props }) {
   const [visible, setVisible] = useState(false);
 
@@ -10,7 +11,7 @@ export default function PasswordInput({ style, ...props }) {
       <input
         {...props}
         type={visible ? 'text' : 'password'}
-        style={{ ...inputStyle, paddingRight: 38, ...style }}
+        style={{ ...style, paddingRight: 38 }}
       />
       <button
         type="button"

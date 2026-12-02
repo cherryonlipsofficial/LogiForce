@@ -3,6 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import toast from 'react-hot-toast';
 import { verifyResetToken, resetPassword } from '../api/authApi';
+import PasswordInput from '../components/ui/PasswordInput';
 
 const wrapperStyle = {
   minHeight: '100vh',
@@ -166,8 +167,7 @@ export default function ResetPassword() {
 
           <div style={{ marginBottom: 16 }}>
             <label style={labelStyle}>New password</label>
-            <input
-              type="password"
+            <PasswordInput
               autoComplete="new-password"
               {...register('password', {
                 required: 'Password is required',
@@ -184,8 +184,7 @@ export default function ResetPassword() {
 
           <div style={{ marginBottom: 20 }}>
             <label style={labelStyle}>Confirm password</label>
-            <input
-              type="password"
+            <PasswordInput
               autoComplete="new-password"
               {...register('confirmPassword', {
                 required: 'Please confirm your password',

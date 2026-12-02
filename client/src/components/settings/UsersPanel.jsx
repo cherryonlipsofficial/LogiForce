@@ -5,6 +5,7 @@ import { getUsers, createUser, updateUser, deleteUser, getUserPermissions, addPe
 import { getRoles, getPermissionsList } from '../../api/rolesApi';
 import PageHeader from '../ui/PageHeader';
 import Btn from '../ui/Btn';
+import PasswordInput from '../ui/PasswordInput';
 import Badge from '../ui/Badge';
 import Modal from '../ui/Modal';
 import Avatar from '../ui/Avatar';
@@ -191,11 +192,11 @@ const AddUserModal = ({ onClose, onCreate, roles }) => {
         </div>
         <div style={{ marginBottom: 14 }}>
           <label style={labelStyle}>Password *</label>
-          <input style={inputStyle} type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+          <PasswordInput style={inputStyle} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         </div>
         <div style={{ marginBottom: 18 }}>
           <label style={labelStyle}>Confirm password *</label>
-          <input style={inputStyle} type="password" value={form.confirmPassword} onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })} />
+          <PasswordInput style={inputStyle} value={form.confirmPassword} onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })} />
         </div>
         {error && (
           <div style={{ fontSize: 12, color: '#f87171', marginBottom: 12 }}>{error}</div>
