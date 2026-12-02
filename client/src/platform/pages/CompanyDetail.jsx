@@ -367,17 +367,24 @@ export default function CompanyDetail() {
             const locked = t.key === adminKey;
             return (
               <label key={t.key} style={{ ...rowStyle, cursor: editable && !locked ? 'pointer' : 'default' }}>
-                <span>
-                  {t.displayName}
-                  <span style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'var(--mono)', marginLeft: 6 }}>{t.key}</span>
-                  {locked && <span style={{ display: 'block', fontSize: 11, color: 'var(--text3)' }}>Every company has it</span>}
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+                    <span>{t.displayName}</span>
+                    <span style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'var(--mono)' }}>{t.key}</span>
+                  </span>
+                  {locked && <span style={{ display: 'block', fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>Every company has it</span>}
                 </span>
-                <input
-                  type="checkbox"
-                  checked={locked || roleKeys.includes(t.key)}
-                  disabled={!editable || locked}
-                  onChange={(e) => setRolesDraft(toggleIn(roleKeys, t.key, e.target.checked))}
-                />
+                {/* Same width as the module toggles so both columns line up. The checkbox
+                    size is pinned because the global stylesheet gives every input width: 100%. */}
+                <span style={controlSlot}>
+                  <input
+                    type="checkbox"
+                    checked={locked || roleKeys.includes(t.key)}
+                    disabled={!editable || locked}
+                    onChange={(e) => setRolesDraft(toggleIn(roleKeys, t.key, e.target.checked))}
+                    style={checkboxStyle}
+                  />
+                </span>
               </label>
             );
           })}
@@ -483,4 +490,12 @@ export default function CompanyDetail() {
 const rowStyle = {
   display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
   padding: '7px 0', borderBottom: '1px solid var(--border)', fontSize: 13,
+};
+
+// Right-hand control column: the size of a small Toggle (32×18), so rows match the modules list.
+const controlSlot = { flex: 'none', width: 32, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center' };
+
+const checkboxStyle = {
+  width: 15, height: 15, minHeight: 0, flex: 'none', margin: 0, padding: 0,
+  accentColor: 'var(--accent)', cursor: 'inherit',
 };
