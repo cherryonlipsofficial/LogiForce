@@ -17,14 +17,55 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const STEPS = ['Company', 'Admin', 'Access', 'Review'];
 
+// Selectable tile: checkbox on the left, label beside it. The checkbox's width is
+// pinned because the global stylesheet gives every input width: 100%.
 const Checkbox = ({ checked, onChange, disabled, children, hint }) => (
-  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.7 : 1 }}>
-    <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} style={{ marginTop: 3 }} />
-    <span>
+  <label
+    style={{
+      display: 'flex', alignItems: 'center', gap: 10, minWidth: 0,
+      padding: '9px 12px', borderRadius: 8, fontSize: 13, lineHeight: 1.35,
+      border: `1px solid ${checked ? 'rgba(79,142,247,0.45)' : 'var(--border)'}`,
+      background: checked ? 'rgba(79,142,247,0.08)' : 'var(--surface2)',
+      color: checked ? 'var(--text)' : 'var(--text2)',
+      cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.75 : 1,
+      transition: 'background .15s, border-color .15s',
+    }}
+  >
+    <input
+      type="checkbox"
+      checked={checked}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.checked)}
+      style={{
+        width: 15, height: 15, minHeight: 0, flex: 'none', margin: 0, padding: 0,
+        accentColor: 'var(--accent)', cursor: 'inherit',
+      }}
+    />
+    <span style={{ minWidth: 0, textAlign: 'left' }}>
       {children}
-      {hint && <span style={{ display: 'block', fontSize: 11, color: 'var(--text3)' }}>{hint}</span>}
+      {hint && <span style={{ display: 'block', fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>{hint}</span>}
     </span>
   </label>
+);
+
+const tileGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(165px, 1fr))', gap: 8 };
+
+const SectionHead = ({ title, count, total }) => (
+  <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+    <div style={{ ...labelStyle, marginBottom: 0 }}>{title}</div>
+    <div style={{ fontSize: 11, color: 'var(--text3)' }}>{count} of {total} selected</div>
+  </div>
+);
+
+const Chip = ({ children }) => (
+  <span
+    style={{
+      fontSize: 11, padding: '2px 8px', borderRadius: 999,
+      background: 'var(--surface2)', border: '1px solid var(--border)', color: 'var(--text2)',
+    }}
+  >
+    {children}
+  </span>
 );
 
 const Field = ({ id, label, hint, error, children }) => (
@@ -190,21 +231,33 @@ export default function NewCompanyModal({ onClose }) {
         )}
 
         {step === 2 && (
-          <>
-            <div>
-              <div style={labelStyle}>Modules</div>
-              <div style={{ fontSize: 11, color: 'var(--text3)', marginBottom: 8 }}>
-                Always on: {(meta?.coreModules || []).join(', ') || '—'}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <SectionHead
+                title="Modules"
+                count={optionalModules.filter((m) => chosenModules.includes(m)).length}
+                total={optionalModules.length}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11, color: 'var(--text3)' }}>
+                <span>Always on:</span>
+                {(meta?.coreModules || []).length
+                  ? meta.coreModules.map((m) => <Chip key={m}>{m}</Chip>)
+                  : <span>—</span>}
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 6 }}>
+              <div style={tileGrid}>
                 {optionalModules.map((m) => (
                   <Checkbox key={m} checked={chosenModules.includes(m)} onChange={(on) => setModules(toggleIn(chosenModules, m, on))}>{m}</Checkbox>
                 ))}
               </div>
-            </div>
-            <div>
-              <div style={labelStyle}>Allowed roles</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 6 }}>
+            </section>
+
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
+              <SectionHead
+                title="Allowed roles"
+                count={templates.filter((t) => t.key === adminKey || chosenRoles.includes(t.key)).length}
+                total={templates.length}
+              />
+              <div style={tileGrid}>
                 {templates.map((t) => (
                   <Checkbox
                     key={t.key}
@@ -217,13 +270,16 @@ export default function NewCompanyModal({ onClose }) {
                   </Checkbox>
                 ))}
               </div>
-            </div>
-            <div style={{ maxWidth: 240 }}>
-              <Field id="nc-max-users" label="User limit (optional)" error={shown('maxUsers')} hint="Empty means no limit">
-                <input id="nc-max-users" type="number" min="1" step="1" value={form.maxUsers} onChange={set('maxUsers')} style={inputStyle} />
-              </Field>
-            </div>
-          </>
+            </section>
+
+            <section style={{ paddingTop: 16, borderTop: '1px solid var(--border)' }}>
+              <div style={{ maxWidth: 240 }}>
+                <Field id="nc-max-users" label="User limit (optional)" error={shown('maxUsers')} hint="Empty means no limit">
+                  <input id="nc-max-users" type="number" min="1" step="1" value={form.maxUsers} onChange={set('maxUsers')} style={inputStyle} />
+                </Field>
+              </div>
+            </section>
+          </div>
         )}
 
         {step === 3 && (
