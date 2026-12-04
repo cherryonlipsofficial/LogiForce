@@ -684,6 +684,23 @@ All new code in `server/src/platform/billing/`.
 | `server/test/billingAccess.test.js` | Company routes moved to `/api/subscription`; next invoice date, bank details, void invoices hidden and not downloadable, reads change nothing. |
 | `README.md` | API table. |
 
+### Console UI for billing operations and sign-ups ✅
+
+The console catches up with steps 5–7. Client only; no server change.
+
+| File | Change |
+|---|---|
+| `client/src/platform/api/platformApi.js` | `getBillingSummary`, `runBillingJob`, `issueCurrentInvoice`, `listBillingSignups`, `approveBillingSignup`, `rejectBillingSignup` (every `/billing` route now has a function). |
+| `client/src/platform/components/nav.js`, `PlatformApp.jsx` | Plans, Subscriptions, Invoices and Billing settings show with `platform.billing.view` (settings stay read-only without `platform.billing.settings`); Sign-ups with `platform.signups.review` (step 9); the routes show a plain message without it. |
+| `client/src/platform/components/billingFormat.js` | `downloadInvoicePdf` (blob → `<invoiceNo>.pdf`), `formatByCurrency`. |
+| `client/src/platform/pages/BillingPlans.jsx` | Columns: prices per cycle, per-driver price, drivers included, users, trial, public, active, subscribers. Modules from `/meta` when readable, else from the plans response. |
+| `client/src/platform/pages/BillingSubscriptions.jsx` | Summary tiles from `/billing/summary` (active, trialing, past due — click to filter — MRR, outstanding, overdue); *Run billing now* (`manage_subscriptions`). |
+| `client/src/platform/pages/BillingInvoices.jsx` | Filters in the URL: status (incl. overdue and unpaid), search, issued from / to, company. |
+| `client/src/platform/components/InvoiceModal.jsx` | View / Download PDF, Email; void and reverse ask for a reason in the modal (void only while open with nothing paid). |
+| `client/src/platform/pages/SignupRequests.jsx` | On `/billing/signups`: Pending (incl. approving) / Approved / Rejected tabs with counts; Approve modal pre-filled from the server's form (subdomain — fixed once provisioned — company, admin, plan, cycle, trial, discount, modules, roles) sent as §4.8 overrides; Reject modal with a reason. |
+| `client/src/platform/pages/BillingSettings.jsx` | A red warning while auto-suspend is on: it suspends companies. |
+| `client/src/platform/components/SubscriptionCard.jsx` | *Put on plan* shows the start date (always today, UTC) and, for users with `tenants.manage_modules` + `tenants.edit`, *Apply the plan's modules and user limit* (`applyPlanAccess`); *Issue current invoice*; *Resume* for a scheduled cancellation; invoice list with a link to the filtered Invoices page. |
+
 ### Step 9 — Final review ✅
 
 | File | Change |
@@ -694,6 +711,7 @@ All new code in `server/src/platform/billing/`.
 | `server/src/platform/services/tenantAdmin.service.js` | Clearing `suspendedForNonPayment` can't fail a staff status change or skip its audit entry (logged instead). |
 | `client/src/platform/components/billingFormat.js` | `todayIso()` is the user's local date (it was the UTC date: the payment form defaulted to, and capped at, yesterday before 04:00 in Dubai). |
 | `server/test/billingRaces.test.js` | **new.** The above. `billingAccess.test.js` updated for the two permission changes. |
+| `client/src/platform/components/nav.js`, `PlatformApp.jsx`, `pages/SignupRequests.jsx` | Sign-ups page and menu entry need `platform.signups.review` (the page also loads `/signup-requests/:id`); *Approve* also needs `platform.billing.manage_subscriptions`. |
 
 ### Explicitly not touched
 

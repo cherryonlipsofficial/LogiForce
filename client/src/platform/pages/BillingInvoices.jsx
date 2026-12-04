@@ -9,16 +9,23 @@ import Btn from '../../components/ui/Btn';
 import LoadingSpinner from '../../components/ui/LoadingSpinner';
 import EmptyState from '../../components/ui/EmptyState';
 import InvoiceModal from '../components/InvoiceModal';
-import { inputStyle, tableStyle, thStyle, tdStyle, errorBox } from '../components/styles';
+import {
+  inputStyle, labelStyle, tableStyle, thStyle, tdStyle, errorBox,
+} from '../components/styles';
 import { formatMoney, formatDay } from '../components/billingFormat';
 import { InvoiceStatusBadge } from '../components/billingBadges';
 
-const FILTERS = [['', 'All'], ['open', 'Open'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['void', 'Void']];
+const FILTERS = [
+  ['', 'All statuses'], ['open', 'Open'], ['unpaid', 'Open, nothing paid'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['void', 'Void'],
+];
 
 export default function BillingInvoices() {
   const [params, setParams] = useSearchParams();
   const filter = params.get('filter') || '';
   const tenantKey = params.get('tenantKey') || '';
+  const search = params.get('q') || '';
+  const from = params.get('from') || '';
+  const to = params.get('to') || '';
   const page = Number(params.get('page') || 1);
   const [openId, setOpenId] = useState(null);
   const update = (changes) => {
@@ -30,8 +37,10 @@ export default function BillingInvoices() {
 
   const query = {
     tenantKey: tenantKey.trim() || undefined,
-    status: filter && filter !== 'overdue' ? filter : undefined,
-    overdue: filter === 'overdue' ? 'true' : undefined,
+    status: filter || undefined,
+    search: search.trim() || undefined,
+    from: from || undefined,
+    to: to || undefined,
     page,
   };
   const { data, isLoading, error } = useQuery({
@@ -44,22 +53,43 @@ export default function BillingInvoices() {
 
   return (
     <div>
-      <PageHeader title="Invoices" subtitle="Every subscription invoice. Open one to record a payment, void it or send it again." />
-      <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
-        <input
-          placeholder="Company key"
-          value={tenantKey}
-          onChange={(e) => update({ tenantKey: e.target.value.toLowerCase() })}
-          style={{ ...inputStyle, maxWidth: 200 }}
-        />
-        <select value={filter} onChange={(e) => update({ filter: e.target.value })} style={{ ...inputStyle, width: 160 }}>
-          {FILTERS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-        </select>
+      <PageHeader title="Invoices" subtitle="Every subscription invoice. Open one to record a payment, void it, email it or download its PDF." />
+      <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div style={{ flex: '1 1 240px', maxWidth: 320 }}>
+          <label style={labelStyle} htmlFor="inv-search">Search</label>
+          <input
+            id="inv-search"
+            placeholder="Invoice no., company, contact or email"
+            value={search}
+            onChange={(e) => update({ q: e.target.value })}
+            style={inputStyle}
+          />
+        </div>
+        <div style={{ width: 170 }}>
+          <label style={labelStyle} htmlFor="inv-status">Status</label>
+          <select id="inv-status" value={filter} onChange={(e) => update({ filter: e.target.value })} style={inputStyle}>
+            {FILTERS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          </select>
+        </div>
+        <div style={{ width: 160 }}>
+          <label style={labelStyle} htmlFor="inv-from">Issued from</label>
+          <input id="inv-from" type="date" value={from} max={to || undefined} onChange={(e) => update({ from: e.target.value })} style={inputStyle} />
+        </div>
+        <div style={{ width: 160 }}>
+          <label style={labelStyle} htmlFor="inv-to">Issued to</label>
+          <input id="inv-to" type="date" value={to} min={from || undefined} onChange={(e) => update({ to: e.target.value })} style={inputStyle} />
+        </div>
+        {tenantKey && (
+          <Btn small onClick={() => update({ tenantKey: '' })}>Company: {tenantKey} ✕</Btn>
+        )}
+        {(filter || search || from || to || tenantKey) && (
+          <Btn small onClick={() => setParams(new URLSearchParams(), { replace: true })}>Clear filters</Btn>
+        )}
       </div>
       {error && <div style={{ ...errorBox, marginBottom: 14 }}>{platformErrorMessage(error, 'Could not load invoices')}</div>}
       <Card style={{ padding: 0, overflowX: 'auto' }}>
         {isLoading ? <LoadingSpinner /> : invoices.length === 0 ? (
-          <EmptyState icon="" title="No invoices" message={filter || tenantKey ? 'Nothing matches these filters.' : 'Invoices appear here once a subscription is billed.'} />
+          <EmptyState icon="" title="No invoices" message={filter || tenantKey || search || from || to ? 'Nothing matches these filters.' : 'Invoices appear here once a subscription is billed.'} />
         ) : (
           <table style={tableStyle}>
             <thead>

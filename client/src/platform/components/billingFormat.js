@@ -1,5 +1,6 @@
 // Formatting and helpers shared by the billing pages of the platform console.
 import { getBillingInvoicePdf } from '../api/platformApi';
+import { downloadBlob } from '../../utils/downloadBlob';
 
 export const CYCLES = ['monthly', 'quarterly', 'yearly'];
 export const CYCLE_LABELS = { monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' };
@@ -45,6 +46,18 @@ export const openInvoicePdf = async (invoice) => {
     a.click();
   }
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+};
+
+/** Download an invoice's PDF as <invoiceNo>.pdf. */
+export const downloadInvoicePdf = async (invoice) => {
+  const blob = await getBillingInvoicePdf(invoice._id);
+  downloadBlob(new Blob([blob], { type: 'application/pdf' }), `${invoice.invoiceNo}.pdf`);
+};
+
+/** Amounts per currency ({ AED: { amount, count } }) → "AED 1,200.00 · USD 50.00", or "—". */
+export const formatByCurrency = (map) => {
+  const rows = Object.entries(map || {}).filter(([, v]) => v && v.amount);
+  return rows.length ? rows.map(([cur, v]) => formatMoney(v.amount, cur)).join(' · ') : formatMoney(0);
 };
 
 /** "monthly" → "AED 500.00 / month" from a plan's prices. */

@@ -128,6 +128,14 @@ function SettingsForm({ saved, canEdit }) {
             </div>
             <Toggle on={form.autoSuspend} disabled={!canEdit} label="Auto-suspend" onChange={(on) => setForm((f) => ({ ...f, autoSuspend: on }))} />
           </div>
+          {form.autoSuspend && (
+            <div style={errorBox}>
+              <strong>Warning: this suspends companies.</strong> With auto-suspend on, the hourly billing job suspends every
+              {' '}subscribed company with an invoice still unpaid {form.graceDays || 0} day{Number(form.graceDays) === 1 ? '' : 's'} after its due date.
+              {' '}Nobody at that company can use LogiForce until the invoices are paid (billing then reactivates it) or staff reactivate it.
+              {!saved.autoSuspend && ' This takes effect at the next billing run after you save.'}
+            </div>
+          )}
         </div>
       </Card>
       {errors && <div style={errorBox}>{Object.entries(errors).map(([k, v]) => <div key={k}>{k}: {v}</div>)}</div>}
