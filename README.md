@@ -73,7 +73,7 @@ Platform permissions (`server/src/config/platformPermissions.js`) are separate f
 | `platform.billing.manage_subscriptions` | Start, change, cancel / undo subscriptions; void invoices; resend invoice emails |
 | `platform.billing.record_payments` | Record and reverse payments |
 | `platform.billing.settings` | Seller details, VAT, terms, numbering prefix, emails, auto-suspend |
-| `platform.signups.review` | See website sign-ups; reject; approve (also needs `platform.tenants.create` and `platform.billing.manage_subscriptions`) |
+| `platform.signups.review` | See website sign-ups (with their contact details); reject; approve (also needs `platform.tenants.create` and `platform.billing.manage_subscriptions`) |
 
 Platform roles:
 
@@ -86,14 +86,27 @@ Inside a company the rules are unchanged: a company admin manages their own user
 
 ### Subscription billing
 
-LogiForce bills companies on subscription plans (full design: [`docs/SUBSCRIPTION_BILLING.md`](docs/SUBSCRIPTION_BILLING.md)). A company with no subscription behaves exactly as before: nothing is billed, nothing changes for its users.
+LogiForce bills the companies that use it on subscription plans. Full design: [`docs/SUBSCRIPTION_BILLING.md`](docs/SUBSCRIPTION_BILLING.md).
 
-- **Plans** (console → *Plans*): base price per cycle (monthly / quarterly / yearly; a cycle without a price isn't offered), a price per active driver above an included number, user limit, modules, trial days, and whether the website lists it. A plan change only affects new subscriptions and plan changes: a subscription keeps the prices it started on.
-- **Subscriptions** (company page → *Subscription*): start one (with or without a trial), change plan at the renewal or now, cancel at the period end or now, undo. Periods are whole UTC days anchored to the start day (clamped to the month's end); a period missed while billing couldn't run is never back-billed.
-- **Invoices**: issued on the first day of each period by the billing job (once when a server starts — Render instances sleep — then hourly at :15 UTC on every server, or on demand with `POST /api/platform/billing/run`; one run at a time per server, each subscription worked under its own lock, the period's invoice issued before the subscription moves on, and one invoice per period guaranteed by a unique index). Each one is a UAE tax invoice snapshot (seller and buyer TRN, lines, discount, VAT, total, amount in words, bank details) numbered `<prefix>-<year>-<seq>`, emailed as a PDF to the company's billing contact when *Email invoices* is on. Payments are recorded by hand (bank transfer, cheque, cash, card) and can be reversed with a reason; an invoice with nothing paid on it can be voided.
-- **Overdue**: an unpaid invoice past its due date makes the subscription *past due*. *Suspend companies automatically* is **off** by default; when on, the billing job suspends a company more than `graceDays` past due (the normal suspend, by `system:billing`, with the invoices in the reason) and a payment reactivates it — only if billing did the suspending and staff haven't changed its status since; a company suspended by hand is never touched.
-- **Website sign-ups**: Logiforce.com's sign-up form posts to `/api/public/signups` straight from the browser (plans and a subdomain check are public too; rate limited per IP; a honeypot field; `x-website-key` when `WEBSITE_API_KEY` is set). Alternatively the marketing site's server calls `/api/platform/public/*` with `X-Signup-Key` (`SIGNUP_API_KEY`). Requests wait under *Sign-ups* (and `GET /api/platform/billing/signups`); nothing is provisioned until staff approve, which sets the company up and starts its subscription in one resumable step. **CORS**: the website's origin must be `https://<APP_DOMAIN>`, a subdomain of it (e.g. `https://www.<APP_DOMAIN>`), or listed in `CLIENT_URL`.
-- **Companies** see a read-only *Subscription* section under Settings (users with `settings.manage`), with their invoices as PDFs, only when they have a subscription.
+**A company with no subscription behaves exactly as before.** Nothing is billed, its database is never opened by billing, and its users only see an extra *Subscription & billing* tab under Settings (admins with `settings.manage`) that says *No subscription yet*. Billing has its own platform collections, routes and permissions and doesn't change any existing collection, route or company permission.
+
+Before the first invoice, fill in *Billing settings* in the console: the seller's legal name and TRN are required. VAT (default 5%), payment terms (default 7 days), the invoice number prefix (`LF`), bank details, the invoice footer, emails and auto-suspend are set there too.
+
+- **Plans** (console → *Plans*). Each plan has a fixed price per billing cycle: monthly, quarterly and/or yearly. A cycle without a price isn't offered. A plan can also have a price per active driver per month above a number of included drivers, a user limit, its modules, trial days, and whether the website lists it (`isPublic`). A deactivated plan takes no new subscribers. A subscription keeps a copy of the prices it started on, so editing a plan only affects new subscriptions and plan changes.
+- **Billing in advance.** A company is billed at the start of each period. Periods are whole UTC days that start on the day billing started: the start date, or the end of the trial (the *anchor day*). If that day doesn't exist in a month it moves to the month's last day (31 Jan → 28 Feb → 31 Mar). Each period's invoice is issued on its first day, with a due date `paymentTermsDays` later. Missed periods are never back-billed: if a whole period went by without billing (the company was suspended, or no server ran), the next period starts on the day billing resumes.
+- **Per-driver charges.** When the plan has a per-driver price, the invoice counts the company's drivers with status `active` at the moment it is issued. It charges `(active − included) × price per month × months in the cycle` as a second line. With no per-driver price the company database isn't opened at all.
+- **Invoice maths.** Plan line + drivers line = subtotal, minus the subscription's discount (0–100%) = taxable amount, plus VAT = total. Every step is rounded half up to 2 decimals, so the figures on the invoice always add up. A zero-total invoice (e.g. 100% discount) is issued as paid.
+- **Trials.** A subscription can start with a trial (the plan's trial days by default, 0–365). No invoice is issued during the trial. When it ends, the first period starts and its invoice is issued. Without a trial the first invoice is issued as soon as staff start the subscription.
+- **Plan changes** (company page → *Subscription*). *At renewal*: stored as a pending change and applied, at the plan's prices on that day, when the next period starts. It can be replaced or dropped until then. *Now*: during a trial only the prices change. Otherwise the current period's unpaid invoice is voided and a new one issued at the new prices. This is refused if anything has been paid on that invoice or the period is already over (change at renewal instead).
+- **Cancelling.** *At period end* can be undone until then. *Now* cancels at once and can void the current period's invoice if nothing was paid on it. Open invoices of a cancelled subscription are still owed. Cancelling doesn't suspend the company. A cancelled subscription can be started again.
+- **Invoices.** Each invoice is a UAE tax invoice snapshot: seller and buyer with TRN, period, lines, discount, VAT, total, amount in words, bank details. It is numbered `<prefix>-<year>-<seq>` (`LF-2026-00001`) from an atomic counter. Its content never changes after it is issued; the PDF is rendered from it on demand. When *Email invoices* is on (the default), each invoice is emailed as a PDF to the billing contact; a failed email is shown on the invoice and can be sent again. Only an invoice with nothing paid on it can be voided, with a reason. It stays on record and its number is never reused.
+- **Payments** are recorded by hand against an invoice: bank transfer, cheque, cash, card or other, with the date received and a reference. Partial payments are fine; more than the balance is refused. A payment recorded by mistake (or a bounced cheque) is reversed with a reason, never deleted, and the invoice reopens. There is no payment gateway yet.
+- **The billing job** issues the invoices and moves subscriptions on. It runs once when a server starts (Render instances sleep), then hourly at :15 UTC on every server, and on demand with `POST /api/platform/billing/run`. Only one run happens at a time per server, and each subscription is worked under its own lock. A period's invoice is issued before the subscription moves on, and a unique index allows only one invoice per period, so two servers can never bill twice. `BILLING_JOB_DISABLED=true` turns it off on a server.
+- **Overdue.** An open invoice after its due date shows as *Overdue*, and the subscription becomes *past due* until it is paid, then *active* again.
+- **Auto-suspend** is **off** by default. When it's on, the billing job suspends a company whose invoice is more than `graceDays` (default 14) past due. This is the normal suspend: audited as `tenant.suspend` by `system:billing`, with the invoice numbers in the reason, and *Notify email* is told. Once nothing is past grace any more (paid, or voided), billing reactivates the company, but only if billing did the suspending and staff haven't changed its status since. A company suspended or archived by hand is never touched.
+- **Website sign-ups.** Logiforce.com's sign-up form posts to `/api/public/signups` straight from the browser (see [Public website API](#public-website-api-apipublic-no-token)). Alternatively the website's server calls `/api/platform/public/*` with `X-Signup-Key` (`SIGNUP_API_KEY`). A sign-up is only a request: it waits under *Sign-ups* until staff approve it. Approving sets the company up and starts its subscription in one step that is safe to retry. Nothing is provisioned automatically.
+- **Companies** see their plan, period, next invoice date, balance, invoices (as PDFs) and the bank details to pay into under Settings → *Subscription & billing*, read-only.
+- **Audit.** Every change is in the platform audit log with the company's key: plans, subscriptions (including the job's renewals, trial ends and scheduled cancellations), invoices issued, voided and re-emailed, payments recorded and reversed, settings, sign-ups, and billing's suspensions and reactivations.
 
 ## Prerequisites
 
@@ -249,11 +262,11 @@ Every route below the auth routes needs a platform token and the permission show
 | POST | /billing/subscriptions/:tenantKey/cancel, /undo-cancel | `{ when: 'period_end' \| 'now', reason?, voidCurrentInvoice? }` | `platform.billing.manage_subscriptions` |
 | POST | /billing/subscriptions/:tenantKey/issue-invoice | Issue the current period's invoice now (or return the live one): `{ invoice, created }` | `platform.billing.manage_subscriptions` |
 | GET | /billing/invoices, /billing/invoices/:id, /billing/invoices/:id/pdf | List (`?tenantKey=&status=open\|paid\|void\|overdue\|unpaid&overdue=&search=&from=&to=&page=`, 50 a page), detail, PDF | `platform.billing.view` |
-| POST | /billing/invoices/:id/void, /billing/invoices/:id/email | `{ reason }`; send it again | `platform.billing.manage_subscriptions` |
+| POST | /billing/invoices/:id/void, /billing/invoices/:id/email | `{ reason }`; send it again (`{ emailed, error }`, audited `invoice.email`) | `platform.billing.manage_subscriptions` |
 | POST | /billing/invoices/:id/payments, /payments/:paymentId/reverse | `{ amount, method, receivedAt, reference?, note? }`; `{ reason }` | `platform.billing.record_payments` |
 | GET, PATCH | /billing/settings | Seller, bank, VAT, terms, prefix, emails, auto-suspend | `platform.billing.view` / `platform.billing.settings` |
-| GET | /billing/signups | Website sign-ups (`?status=`), newest first | `platform.billing.view` |
-| POST | /billing/signups/:id/approve | Overrides `{ key?, companyName?, adminName?, adminEmail?, planKey?, billingCycle?, trialDays?, discountPercent?, enabledModules?, roleTemplateKeys? }`; the rest from the sign-up and its plan. Provisions, then subscribes with the sign-up's billing details; safe to retry | `platform.signups.review` + `platform.tenants.create` |
+| GET | /billing/signups | Website sign-ups (`?status=`), newest first | `platform.signups.review` |
+| POST | /billing/signups/:id/approve | Overrides `{ key?, companyName?, adminName?, adminEmail?, planKey?, billingCycle?, trialDays?, discountPercent?, enabledModules?, roleTemplateKeys? }`; the rest from the sign-up and its plan. Provisions, then subscribes with the sign-up's billing details; safe to retry | `platform.signups.review` + `platform.tenants.create` + `platform.billing.manage_subscriptions` |
 | POST | /billing/signups/:id/reject | `{ reason }` | `platform.signups.review` |
 | GET | /signup-requests, /signup-requests/:id | Website sign-ups (`?status=`); one with its pre-filled approve form | `platform.signups.review` |
 | POST | /signup-requests/:id/approve, /reject | The approve form (provisions + subscribes; resumable); `{ reason }` | `platform.signups.review` (+ `platform.tenants.create`, `platform.billing.manage_subscriptions` to approve) |
@@ -269,6 +282,83 @@ Mounted above the tenant middleware, with its own 404. Called from Logiforce.com
 | GET | /public/plans | Active, public plans with the cycles they're offered in | 60 / min |
 | GET | /public/signups/key-available?key= | `{ key, available, reason }`; `reason`: `invalid`, `reserved`, `taken`, `requested` (a pending sign-up holds it) or `null` | 30 / min |
 | POST | /public/signups | `{ companyName, subdomain, contactName, email, phone, planKey, billingCycle, address?, trn?, message?, website }` → `201 { id, status: 'pending' }`. `website` is a honeypot (filled = success, nothing stored). `409 SIGNUP_PENDING` for a second open sign-up with the same email, `409 KEY_UNAVAILABLE` for a subdomain that isn't free. Needs `x-website-key` when `WEBSITE_API_KEY` is set | 5 / hour |
+
+Errors use `{ success: false, message, code }`: `400 VALIDATION_ERROR` (with `errors` per field), `401 WEBSITE_KEY_INVALID`, `409 SIGNUP_PENDING`, `409 KEY_UNAVAILABLE`, `429` when over the limit.
+
+**`GET /api/public/plans`** — the active plans marked public, in their sort order. `prices` only holds the cycles the plan is offered in. `perDriver.price` is per active driver per month above `perDriver.included`. `maxUsers: null` means unlimited. Prices exclude VAT.
+
+```http
+GET /api/public/plans
+Origin: https://www.logiforce.com
+```
+
+```json
+{
+  "success": true,
+  "plans": [
+    {
+      "key": "growth",
+      "name": "Growth",
+      "description": "For fleets up to 50 drivers",
+      "features": ["Attendance & salary", "Client invoicing"],
+      "currency": "AED",
+      "prices": { "monthly": 500, "quarterly": 1350 },
+      "perDriver": { "price": 10, "included": 20 },
+      "maxUsers": 15,
+      "modules": ["attendance", "salary"],
+      "trialDays": 14
+    }
+  ]
+}
+```
+
+**`POST /api/public/signups`** — the sign-up form. Required: `companyName` (≤ 200), `subdomain` (the company key, see below), `contactName` (≤ 200), `email`, `phone` (≤ 50), `planKey`, `billingCycle` (one the plan offers). Optional: `address` (≤ 500), `trn` (≤ 50), `message` (≤ 2000). `website` is the honeypot: render it hidden and send it empty. Any other field is a 400. The contact becomes the company's first admin when staff approve; the company name, email, phone, address and TRN become the billing contact on its invoices.
+
+```http
+POST /api/public/signups
+Origin: https://www.logiforce.com
+Content-Type: application/json
+x-website-key: <WEBSITE_API_KEY, only if set>
+
+{
+  "companyName": "Falcon Couriers LLC",
+  "subdomain": "falcon",
+  "contactName": "Sara Khan",
+  "email": "sara@falcon.ae",
+  "phone": "+971 50 123 4567",
+  "planKey": "growth",
+  "billingCycle": "monthly",
+  "address": "Al Quoz, Dubai",
+  "trn": "100987654300003",
+  "message": "About 35 riders",
+  "website": ""
+}
+```
+
+```text
+201 Created
+{ "success": true, "id": "6b12818e9d9d6e567851452d", "status": "pending" }
+```
+
+Refusals:
+
+```text
+400 Bad Request
+{
+  "success": false,
+  "message": "Invalid sign-up: phone is required; Plan \"growth\" is not offered yearly",
+  "code": "VALIDATION_ERROR",
+  "errors": { "phone": "phone is required", "billingCycle": "Plan \"growth\" is not offered yearly" }
+}
+
+409 Conflict — the subdomain is a company already, reserved, invalid, or held by another sign-up
+{ "success": false, "message": "\"acme\" is already taken", "code": "KEY_UNAVAILABLE", "reason": "taken", "key": "acme" }
+
+409 Conflict — this email already has a sign-up waiting for review
+{ "success": false, "message": "A sign-up for this email is already waiting for review. We will be in touch soon.", "code": "SIGNUP_PENDING" }
+```
+
+**`GET /api/public/signups/key-available?key=falcon`** → `{ "success": true, "key": "falcon", "available": false, "reason": "requested", "message": "\"falcon\" is held by a sign-up request" }`. Use it to check the subdomain as the visitor types.
 
 Tenant keys: a lowercase letter, then 2–30 lowercase letters, digits or hyphens (`/^[a-z][a-z0-9-]{2,30}$/`), and not reserved (`www`, `api`, `admin`, `app`, `platform`, `mail`, `static`, …). The database is `logiforce_<key>` (hyphens become underscores).
 
@@ -402,3 +492,5 @@ Read-only; shown under Settings → *Subscription & billing*.
 | VITE_DEV_TENANT | Company key the client sends on localhost or any host outside `VITE_APP_DOMAIN` | (none) |
 
 There are no per-company variables.
+
+Billing needs no variable to work: the three billing ones above are optional. Everything else about billing (seller and bank details, VAT, payment terms, invoice prefix, emails, auto-suspend, grace days) is a setting in the console's *Billing settings*, audited. After deploying billing, run `npm run platform:seed` once so its collections' indexes are created.
