@@ -5,6 +5,7 @@ import PlatformLayout from './components/PlatformLayout';
 import { NAV } from './components/nav';
 import PlatformLogin from './pages/PlatformLogin';
 import PlatformSetPassword from './pages/PlatformSetPassword';
+import Dashboard from './pages/Dashboard';
 import Companies from './pages/Companies';
 import CompanyDetail from './pages/CompanyDetail';
 import PlatformRoles from './pages/PlatformRoles';
@@ -55,6 +56,7 @@ export default function PlatformApp() {
         <Route path="set-password/:token" element={<PlatformSetPassword />} />
         <Route element={<PlatformGuard><PlatformLayout /></PlatformGuard>}>
           <Route index element={<Home />} />
+          <Route path="dashboard" element={<Dashboard />} />
           <Route path="companies" element={<Companies />} />
           <Route path="companies/:key" element={<CompanyDetail />} />
           <Route path="role-templates" element={<PlatformRoles />} />

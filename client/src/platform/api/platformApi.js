@@ -125,3 +125,8 @@ export const listSignupRequests = (params) => platformAxios.get('/signup-request
 export const getSignupRequest = (id) => platformAxios.get(`/signup-requests/${enc(id)}`).then(data);
 export const approveSignupRequest = (id, form) => platformAxios.post(`/signup-requests/${enc(id)}/approve`, form).then(data);
 export const rejectSignupRequest = (id, reason) => platformAxios.post(`/signup-requests/${enc(id)}/reject`, { reason }).then(data);
+
+// ── Dashboard (/dashboard/:section, one platform permission each) ──
+// Sections: companies, usage (?refresh=1 skips the server's 5-minute cache), finance, signups, activity, team.
+export const getDashboardSection = (section, params) =>
+  platformAxios.get(`/dashboard/${enc(section)}`, { params }).then(data);

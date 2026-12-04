@@ -6,7 +6,8 @@
  *
  * - Refuses if an active Platform Owner already exists. Further Owners (and
  *   all other platform users) are added from the platform console.
- * - First makes sure the platform roles (platform_owner, platform_support) and
+ * - First makes sure the platform roles (platform_owner, platform_support,
+ *   platform_finance) and
  *   the default role templates exist (the same idempotent steps as
  *   `npm run platform:seed`). It creates no company and no business data.
  * - No password is ever in code, arguments or env. On a terminal you are asked

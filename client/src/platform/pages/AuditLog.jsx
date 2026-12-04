@@ -1,4 +1,5 @@
 import { Fragment, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { listAuditActions, listAuditLogs } from '../api/platformApi';
 import { platformErrorMessage } from '../api/platformAxios';
@@ -26,8 +27,14 @@ const Json = ({ label, value }) => (
 );
 
 export default function AuditLog() {
-  const [filters, setFilters] = useState(EMPTY_FILTERS); // what the form shows
-  const [applied, setApplied] = useState(EMPTY_FILTERS); // what the list uses
+  // ?action=, ?targetType=, ?targetKey=, ?actor=, ?from=, ?to= (e.g. from the Dashboard) start the list filtered.
+  const [searchParams] = useSearchParams();
+  const [initial] = useState(() => ({
+    ...EMPTY_FILTERS,
+    ...Object.fromEntries(Object.keys(EMPTY_FILTERS).map((k) => [k, searchParams.get(k) || '']).filter(([, v]) => v)),
+  }));
+  const [filters, setFilters] = useState(initial); // what the form shows
+  const [applied, setApplied] = useState(initial); // what the list uses
   const [page, setPage] = useState(1);
   const [open, setOpen] = useState(null);
 

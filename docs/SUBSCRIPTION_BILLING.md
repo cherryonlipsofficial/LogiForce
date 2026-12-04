@@ -468,8 +468,12 @@ company, so a company's history includes its billing. Actions: `plan.create|upda
 | `platform.billing.settings` | Seller details, VAT, terms, numbering prefix, emails, auto-suspend |
 | `platform.signups.review` | See website sign-up requests; approve (also needs `platform.tenants.create` and `platform.billing.manage_subscriptions`) / reject |
 
-Platform Owner gets them all automatically. Client Support's defaults are unchanged; an Owner can add
-`platform.billing.view` to it in the console.
+Platform Owner gets them all automatically. Client Support's defaults hold no billing key; an Owner can add
+`platform.billing.view` to it in the console. The editable **Finance** role (`platform_finance`, added with the
+platform dashboard) starts with `platform.billing.view` and `platform.billing.record_payments`.
+
+MRR is computed in one place, `billing/billingMrr.js`, used by `billingSummary` and by the dashboard's
+Revenue & billing section (`billing/billingDashboard.service.js`, `GET /api/platform/dashboard/finance`).
 
 ## 7. API (step 3)
 
