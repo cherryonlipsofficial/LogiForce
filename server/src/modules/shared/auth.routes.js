@@ -301,6 +301,14 @@ router.put('/profile/avatar', protect, async (req, res) => {
   sendSuccess(res, { user: updated });
 });
 
+// Shown when a reset/sign-in email could not go out. Saying "sent" when it
+// was not leaves the user waiting for a code that never arrives. A missing
+// email provider is the same for every address, so reporting it reveals
+// nothing; a failed send reveals that the account exists only while delivery
+// is broken, which is the price of telling the user the truth.
+const EMAIL_UNAVAILABLE_MESSAGE =
+  "We couldn't send the email right now. Please try again in a few minutes, or ask your administrator to reset your password.";
+
 // Rate limit on forgot/reset endpoints: 5 per 15 minutes per IP
 const passwordResetLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -323,8 +331,7 @@ router.post('/forgot-password', passwordResetLimiter, async (req, res) => {
 
   if (!isEmailConfigured()) {
     logger.warn('forgot-password called but no email provider is configured');
-    // Don't expose configuration state to anonymous callers — respond generically.
-    return genericResponse();
+    return sendError(res, EMAIL_UNAVAILABLE_MESSAGE, 503);
   }
 
   const User = getModel(req, 'User');
@@ -357,6 +364,7 @@ router.post('/forgot-password', passwordResetLimiter, async (req, res) => {
     user.passwordResetTokenHash = null;
     user.passwordResetExpires = null;
     await user.save({ validateBeforeSave: false });
+    return sendError(res, EMAIL_UNAVAILABLE_MESSAGE, 503);
   }
 
   return genericResponse();
@@ -560,7 +568,7 @@ router.post('/send-otp', otpLimiter, async (req, res) => {
   if (!emailNorm) return generic();
   if (!isEmailConfigured()) {
     logger.warn('send-otp called but no email provider is configured');
-    return generic();
+    return sendError(res, EMAIL_UNAVAILABLE_MESSAGE, 503);
   }
 
   const User = getModel(req, 'User');
@@ -576,7 +584,7 @@ router.post('/send-otp', otpLimiter, async (req, res) => {
     await issueAndSendOtp({ user, purpose, tenantName: req.tenant?.name });
   } catch (err) {
     logger.error('Failed to send OTP', { email: emailNorm, purpose, error: err.message });
-    // Don't reveal failure to anonymous callers
+    return sendError(res, EMAIL_UNAVAILABLE_MESSAGE, 503);
   }
 
   return generic();
@@ -690,7 +698,7 @@ router.post('/forgot-password-otp', passwordResetLimiter, async (req, res) => {
   if (!emailNorm) return generic();
   if (!isEmailConfigured()) {
     logger.warn('forgot-password-otp called but no email provider is configured');
-    return generic();
+    return sendError(res, EMAIL_UNAVAILABLE_MESSAGE, 503);
   }
 
   const User = getModel(req, 'User');
@@ -702,6 +710,7 @@ router.post('/forgot-password-otp', passwordResetLimiter, async (req, res) => {
     await issueAndSendOtp({ user, purpose: 'password_reset', tenantName: req.tenant?.name });
   } catch (err) {
     logger.error('Failed to send password reset OTP', { email: emailNorm, error: err.message });
+    return sendError(res, EMAIL_UNAVAILABLE_MESSAGE, 503);
   }
 
   return generic();

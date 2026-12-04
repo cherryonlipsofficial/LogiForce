@@ -76,8 +76,8 @@ export default function VerifyOtp() {
       await sendOtp({ email, purpose });
       toast.success('A new code has been sent.');
       startCooldown();
-    } catch {
-      toast.error('Could not resend the code. Please try again.');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Could not resend the code. Please try again.');
     }
   };
 
