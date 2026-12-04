@@ -92,7 +92,7 @@ LogiForce bills companies on subscription plans (full design: [`docs/SUBSCRIPTIO
 - **Subscriptions** (company page → *Subscription*): start one (with or without a trial), change plan at the renewal or now, cancel at the period end or now, undo. Periods are whole UTC days anchored to the start day (clamped to the month's end); a period missed while billing couldn't run is never back-billed.
 - **Invoices**: issued on the first day of each period by the billing job (once when a server starts — Render instances sleep — then hourly at :15 UTC on every server, or on demand with `POST /api/platform/billing/run`; one run at a time per server, each subscription worked under its own lock, the period's invoice issued before the subscription moves on, and one invoice per period guaranteed by a unique index). Each one is a UAE tax invoice snapshot (seller and buyer TRN, lines, discount, VAT, total, amount in words, bank details) numbered `<prefix>-<year>-<seq>`, emailed as a PDF to the company's billing contact when *Email invoices* is on. Payments are recorded by hand (bank transfer, cheque, cash, card) and can be reversed with a reason; an invoice with nothing paid on it can be voided.
 - **Overdue**: an unpaid invoice past its due date makes the subscription *past due*. *Suspend companies automatically* is **off** by default; when on, the billing job suspends a company more than `graceDays` past due (the normal suspend, by `system:billing`, with the invoices in the reason) and a payment reactivates it — only if billing did the suspending and staff haven't changed its status since; a company suspended by hand is never touched.
-- **Website sign-ups**: the marketing site's server calls `/api/platform/public/*` with `X-Signup-Key` (`SIGNUP_API_KEY`). Requests wait under *Sign-ups*; approving sets the company up and starts its subscription in one resumable step.
+- **Website sign-ups**: Logiforce.com's sign-up form posts to `/api/public/signups` straight from the browser (plans and a subdomain check are public too; rate limited per IP; a honeypot field; `x-website-key` when `WEBSITE_API_KEY` is set). Alternatively the marketing site's server calls `/api/platform/public/*` with `X-Signup-Key` (`SIGNUP_API_KEY`). Requests wait under *Sign-ups* (and `GET /api/platform/billing/signups`); nothing is provisioned until staff approve, which sets the company up and starts its subscription in one resumable step. **CORS**: the website's origin must be `https://<APP_DOMAIN>`, a subdomain of it (e.g. `https://www.<APP_DOMAIN>`), or listed in `CLIENT_URL`.
 - **Companies** see a read-only *Subscription* section under Settings (users with `settings.manage`), with their invoices as PDFs, only when they have a subscription.
 
 ## Prerequisites
@@ -252,10 +252,23 @@ Every route below the auth routes needs a platform token and the permission show
 | POST | /billing/invoices/:id/void, /billing/invoices/:id/email | `{ reason }`; send it again | `platform.billing.manage_subscriptions` |
 | POST | /billing/invoices/:id/payments, /payments/:paymentId/reverse | `{ amount, method, receivedAt, reference?, note? }`; `{ reason }` | `platform.billing.record_payments` |
 | GET, PATCH | /billing/settings | Seller, bank, VAT, terms, prefix, emails, auto-suspend | `platform.billing.view` / `platform.billing.settings` |
+| GET | /billing/signups | Website sign-ups (`?status=`), newest first | `platform.billing.view` |
+| POST | /billing/signups/:id/approve | Overrides `{ key?, companyName?, adminName?, adminEmail?, planKey?, billingCycle?, trialDays?, discountPercent?, enabledModules?, roleTemplateKeys? }`; the rest from the sign-up and its plan. Provisions, then subscribes with the sign-up's billing details; safe to retry | `platform.signups.review` + `platform.tenants.create` |
+| POST | /billing/signups/:id/reject | `{ reason }` | `platform.signups.review` |
 | GET | /signup-requests, /signup-requests/:id | Website sign-ups (`?status=`); one with its pre-filled approve form | `platform.signups.review` |
 | POST | /signup-requests/:id/approve, /reject | The approve form (provisions + subscribes; resumable); `{ reason }` | `platform.signups.review` (+ `platform.tenants.create`, `platform.billing.manage_subscriptions` to approve) |
 | GET | /public/plans, /public/key-availability?key= | For the website: public plans; whether a key is free | `X-Signup-Key` (404 when `SIGNUP_API_KEY` is unset; rate limited) |
 | POST | /public/signup-requests | `{ requestId, company, admin, contact?, planKey, billingCycle, billingContact? }`; idempotent on `requestId` | `X-Signup-Key` |
+
+### Public website API (`/api/public`, no token)
+
+Mounted above the tenant middleware, with its own 404. Called from Logiforce.com visitors' browsers: the website's origin must be `https://<APP_DOMAIN>`, a subdomain of it, or listed in `CLIENT_URL` (CORS).
+
+| Method | Endpoint | Description | Limit (per IP) |
+|---|---|---|---|
+| GET | /public/plans | Active, public plans with the cycles they're offered in | 60 / min |
+| GET | /public/signups/key-available?key= | `{ key, available, reason }`; `reason`: `invalid`, `reserved`, `taken`, `requested` (a pending sign-up holds it) or `null` | 30 / min |
+| POST | /public/signups | `{ companyName, subdomain, contactName, email, phone, planKey, billingCycle, address?, trn?, message?, website }` → `201 { id, status: 'pending' }`. `website` is a honeypot (filled = success, nothing stored). `409 SIGNUP_PENDING` for a second open sign-up with the same email, `409 KEY_UNAVAILABLE` for a subdomain that isn't free. Needs `x-website-key` when `WEBSITE_API_KEY` is set | 5 / hour |
 
 Tenant keys: a lowercase letter, then 2–30 lowercase letters, digits or hyphens (`/^[a-z][a-z0-9-]{2,30}$/`), and not reserved (`www`, `api`, `admin`, `app`, `platform`, `mail`, `static`, …). The database is `logiforce_<key>` (hyphens become underscores).
 
@@ -380,6 +393,7 @@ Tenant keys: a lowercase letter, then 2–30 lowercase letters, digits or hyphen
 | RESEND_API_KEY / EMAIL_FROM | Transactional email (sign-in codes, invites, reset links) | (required unless `EMAIL_DEV_LOG=true`) |
 | EMAIL_DEV_LOG | Log emails to the console instead of sending — local dev only | false |
 | SIGNUP_API_KEY | Shared secret the website's server sends in `X-Signup-Key`; unset = the public sign-up routes answer 404 | (unset) |
+| WEBSITE_API_KEY | When set, `POST /api/public/signups` needs it in `x-website-key` | (unset) |
 | BILLING_JOB_DISABLED | `true` stops the billing job on this server (start-up, hourly and `POST /billing/run`) | false |
 | VITE_API_URL | API base URL (client build) | https://logiforce.onrender.com/api |
 | VITE_APP_DOMAIN | Same as `APP_DOMAIN`, for the client build | (required in production) |

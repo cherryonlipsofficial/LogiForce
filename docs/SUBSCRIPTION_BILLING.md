@@ -1,8 +1,9 @@
 # Subscription billing — design and implementation plan
 
-Status: **steps 1–6 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
+Status: **steps 1–7 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
 routes and wiring; console and company UI; billing operations: summary, manual issue, plan access, invoice filters;
-the scheduled billing job: invoice first, start-up run, one run per process, suspension through `setTenantStatus`).
+the scheduled billing job: invoice first, start-up run, one run per process, suspension through `setTenantStatus`;
+the public website API `/api/public` and sign-up approval from the Billing routes).
 
 LogiForce sells itself to companies (tenants) on subscription plans. Clients will pick a plan on the future
 website (Logiforce.com); platform staff approve them in the platform console, and the platform invoices each
@@ -22,7 +23,9 @@ A company with no subscription behaves exactly as today. Concretely:
     `suspendedForNonPayment` flag on every status change (step 2, §4.5); billing suspends and reactivates through
     that same function, with its own actor (step 6);
   - router mounts, one rate limiter (`publicSignupLimiter`), one cron line and two `.env.example` entries
-    (step 3); a Settings panel and console pages (step 4); a start-up run of the billing job (step 6).
+    (step 3); a Settings panel and console pages (step 4); a start-up run of the billing job (step 6);
+  - the `/api/public` mount in `app.js` above `resolveTenant`, its rate limiters, `SignupRequest.message` and one
+    `.env.example` entry (step 7). The CORS code is unchanged.
 - The `Tenant` model is **not** changed.
 - The billing job only ever looks at `tenant_subscriptions` and `subscription_invoices`. With no subscriptions it
   does a couple of empty queries and stops. It opens a company database only to count drivers when it issues an
@@ -73,7 +76,8 @@ A company with no subscription behaves exactly as today. Concretely:
    charge for foreign customers is out of scope for v1.
 4. **Website endpoint auth**: server-to-server. The website's backend calls `/api/platform/public/*` with
    `X-Signup-Key: <SIGNUP_API_KEY>`. With `SIGNUP_API_KEY` unset the public routes answer 404 (feature off). No
-   browser CORS change.
+   browser CORS change. Step 7 adds the browser-facing alternative, `/api/public` (§4.8): no secret (an optional
+   `x-website-key`), rate limits per visitor IP and a honeypot instead.
 5. **Company-side view** is read-only and gated by the existing `settings.manage` (company admins).
 6. **Start date** is always "today" (UTC) when staff start a subscription or approve a sign-up.
 7. **Voiding** an invoice waives that period: the job does not re-issue it (except for a plan change "now",
@@ -275,9 +279,11 @@ discount, billing contact). Approve is resumable, like provisioning:
    configured when there is no trial): a bad form changes nothing.
 1. Claim: `pending → approving` with a 5-minute lock (`approval.startedAt`; `approval.firstStartedAt` keeps the
    first attempt), store the final form. A live lock is `409 SIGNUP_APPROVAL_IN_PROGRESS`.
-2. Provision: `provisionTenant(...)` — unchanged existing code. Skipped on retry if `provisionedAt` is set, or if
-   the tenant with that key is `active`, has the form's admin email (pre-filled from the request) and was created
-   after the first attempt started. Once provisioned, the key can't change (`409 SIGNUP_KEY_FIXED`).
+2. Provision: `provisionTenant(...)` — unchanged existing code — then `provisionedAt` and `tenantKey` are saved at
+   once. Skipped on retry if the request's `tenantKey` is set and that company exists (step 7; before it,
+   `provisionedAt` alone), or if the tenant with that key is `active`, has the form's admin email (pre-filled from
+   the request) and was created after the first attempt started. Once provisioned, the key can't change
+   (`409 SIGNUP_KEY_FIXED`).
 3. Start the subscription (§4.1) — a retry finds the existing live subscription for the key and goes on.
 4. `status: 'approved'`, `tenantKey`, `subscriptionId`, `decidedBy/At`; audit `signup.approve`.
 
@@ -310,6 +316,53 @@ attempt, or the pre-filled one (roles: every non-retired role template).
 - **Invoice filters**: `status` also takes `overdue` (open, past due) and `unpaid` (open, nothing paid yet);
   `search` (invoice number, company key, bill-to company / name / email; literal text); `from` / `to` on the issue
   date, whole UTC days, both inclusive.
+
+### 4.8 Public website API and approval from Billing (step 7)
+
+`server/src/platform/public.routes.js`, mounted at `/api/public` in `app.js` **above** `resolveTenant` (like
+`/api/platform`). It ends with its own 404 (`NOT_FOUND`) and error handler (`500 SERVER_ERROR`, details only in the
+log), so nothing under `/api/public` reaches the tenant middleware. Logiforce.com's pages call it from the browser.
+
+| Method | Endpoint | Limit (per IP, `express-rate-limit`, in memory) |
+|---|---|---|
+| GET | `/plans` — `listPublicPlans()` | 60 / min |
+| GET | `/signups/key-available?key=` — `keyAvailability()`: `{ key, available, reason, message }`, `reason` `invalid` (pattern), `reserved`, `taken` (a `Tenant`), `requested` (a pending / approving sign-up) or `null` | 30 / min |
+| POST | `/signups` — `signups.service.submitSignup` | 5 / hour |
+
+`POST /signups` body: `{ companyName, subdomain, contactName, email, phone, planKey, billingCycle, address?, trn?,
+message?, website }` (unknown fields 400). It is stored as a `SignupRequest` like the server-to-server route's
+(`requestId: web-<uuid>`; `company { name, desiredKey: subdomain }`, `admin { name: contactName, email }`,
+`contact.phone`, `billingContact { name: companyName, email, phone, address, trn }`, `message`), so it shows in
+both review lists and is approved by the same code. Answer `201 { id, status: 'pending' }`.
+
+- **Honeypot**: `website` is a field people never see. Filled → the same `201` with a made-up id; nothing is
+  validated, stored, audited or emailed.
+- **Validation** (400): required text, lengths, email, the plan active + public + offering the cycle.
+- **One open sign-up per email**: a pending / approving request with the same (normalised) email → `409
+  SIGNUP_PENDING`. Allowed again once that one is approved or rejected.
+- **Subdomain**: must be available (`409 KEY_UNAVAILABLE` with `reason`).
+- **`WEBSITE_API_KEY`**: when set, the header `x-website-key` must match (both SHA-256 hashed, then
+  `crypto.timingSafeEqual`), else `401 WEBSITE_KEY_INVALID`. Checked after the rate limit. A key a browser sends is
+  public, so it only stops bots that never load the page; it is a real secret only when a server makes the call.
+- `notifyEmail` gets the notice (with the message) when set; a failed send is logged, the sign-up is kept.
+- **Never auto-provisioned**: a sign-up is only a pending request until staff approve it.
+- **CORS**: unchanged (`config/appDomain.isAllowedOrigin`): the website's origin must be `https://<APP_DOMAIN>`, a
+  subdomain of it (e.g. `https://www.<APP_DOMAIN>`), or listed in `CLIENT_URL`. `x-website-key` is a custom header,
+  so browsers send a preflight, which `cors()` answers.
+
+Console (`billing/signups.service.js`, routes in `billing.routes.js`):
+
+- `GET /billing/signups?status=` (`platform.billing.view`).
+- `POST /billing/signups/:id/approve` (`platform.signups.review` **and** `platform.tenants.create`) with overrides
+  `{ key, companyName, adminName, adminEmail, planKey, billingCycle, trialDays, discountPercent, enabledModules,
+  roleTemplateKeys }` (any other field 400). The rest comes from the last attempt's form, else from the sign-up and
+  the chosen plan: modules = the plan's `modules`, or every optional module (`MODULES` − `CORE_MODULES`) when it has
+  none; roles = every role template that isn't retired; `maxUsers` and trial days = the plan's; billing contact =
+  the sign-up's; the sign-up's message goes to the subscription's notes. Then the resumable approval of §4.6:
+  `provisionTenant`, `tenantKey` saved straight away, subscribe. Retrying skips provisioning when `tenantKey` is set
+  and the company exists, and subscribing when the company has a live subscription; a failure keeps the request
+  `pending` with `approvalError { step, message }`.
+- `POST /billing/signups/:id/reject { reason }` (`platform.signups.review`).
 
 ## 5. Data model (platform DB only, via `platform/models/index.js`)
 
@@ -367,7 +420,8 @@ Indexes: `{ tenantKey, issueDate: -1 }`, `{ subscriptionId, 'period.start' }`, `
 ### 5.4 `SignupRequest` → `signup_requests`
 
 `requestId` (unique), `status` (`pending` / `approving` / `approved` / `rejected`), `company { name, desiredKey }`,
-`admin { name, email }`, `contact { phone }`, `planKey`, `billingCycle`, `billingContact`, `source { ip, userAgent }`,
+`admin { name, email }`, `contact { phone }`, `planKey`, `billingCycle`, `billingContact`, `message` (step 7; the
+form's free text), `source { ip, userAgent }`,
 `approval { startedAt, firstStartedAt, form }`, `approvalError { step, message, at }`, `provisionedAt`, `tenantKey`,
 `subscriptionId`, `decidedBy`, `decidedAt`, `rejectReason`, timestamps. Index `{ status, createdAt: -1 }`.
 
@@ -436,6 +490,9 @@ Platform Owner gets them all automatically. Client Support's defaults are unchan
 | GET, PATCH | `/billing/settings` | `billing.view` / `billing.settings` |
 | GET | `/signup-requests?status=`, `/signup-requests/:id` | `signups.review` |
 | POST | `/signup-requests/:id/approve` `{ ...form }`, `/signup-requests/:id/reject` `{ reason }` | `signups.review` (+ §6) |
+| GET | `/billing/signups?status=` (§4.8) | `billing.view` |
+| POST | `/billing/signups/:id/approve` `{ ...overrides }` (§4.8) | `signups.review` + `tenants.create` |
+| POST | `/billing/signups/:id/reject` `{ reason }` | `signups.review` |
 
 Errors use the existing `{ success: false, message, code }` shape via `PlatformRequestError`
 (`409 SUBSCRIPTION_EXISTS`, `409 TENANT_NOT_ACTIVE`, `409 PLAN_INACTIVE`, `409 PLAN_CYCLE_NOT_OFFERED`,
@@ -446,6 +503,10 @@ Errors use the existing `{ success: false, message, code }` shape via `PlatformR
 ### 7.2 Website (`/api/platform/public`, `X-Signup-Key`) — see §4.6
 
 Mounted in `platform.routes.js` **before** `router.use(protectPlatform)`.
+
+### 7.2b Website, from the browser (`/api/public`) — see §4.8
+
+Mounted in `app.js` above `resolveTenant`, with its own 404 and error handler.
 
 ### 7.3 Company app (`/api/billing`, tenant token, `settings.manage`)
 
@@ -478,6 +539,7 @@ The invoice email goes through `utils/email.js#sendMail` (Resend, or `EMAIL_DEV_
 | Variable | Meaning | Default |
 |---|---|---|
 | `SIGNUP_API_KEY` | Shared secret for the website's server-to-server calls; unset = public sign-up routes 404 | (unset) |
+| `WEBSITE_API_KEY` | When set, `POST /api/public/signups` needs it in `x-website-key` (§4.8) | (unset) |
 | `BILLING_JOB_DISABLED` | `true` stops the billing job on this server (start-up, hourly and `POST /billing/run`) | false |
 
 Everything else (seller details, VAT, terms, prefix, emails, auto-suspend) is a billing setting edited in the
@@ -582,6 +644,20 @@ All new code in `server/src/platform/billing/`.
 | `server/server.js` | One run at start-up before the hourly schedule. |
 | `server/test/billingJob.test.js` | **new.** Month-end renewal; invoice first (nothing moves when issuing fails); a crash after issuing, retried the next day; trial end; cancel at period end; pending change at current prices; two runs → one invoice; one run per process; never throws; suspended company skipped; auto-suspend through `setTenantStatus` after the grace days and reactivation on payment; payments never suspend; a company suspended by hand is never touched. `billingCycle.test.js` and `billingAccess.test.js` updated (`POST /billing/run`, `409 BILLING_JOB_RUNNING`). |
 | `README.md` | Job timing, auto-suspend, API row. |
+
+### Step 7 — Public website API and sign-up approval from Billing ✅
+
+| File | Change |
+|---|---|
+| `server/src/platform/public.routes.js` | **new.** `/api/public`: plans, subdomain check, sign-up form; rate limits; optional `x-website-key`; own 404 and error handler (§4.8). |
+| `server/src/app.js` | Mount `/api/public` above `resolveTenant`. |
+| `server/src/platform/middleware/rateLimits.js` | `createPublicApiLimiters()`: 60 / min, 30 / min, 5 / hour per IP, fresh counters per router. |
+| `server/src/platform/billing/signups.service.js` | **new.** `submitSignup` (honeypot, validation, one open sign-up per email), `listSignups`, `approveSignup` (overrides over the sign-up's and plan's defaults), `rejectSignup`. |
+| `server/src/platform/billing/signupRequests.service.js` | `checkPlanOffered` and `storeRequest` shared by both website routes; provisioning skipped on retry when `tenantKey` is set and the company exists. |
+| `server/src/platform/routes/billing.routes.js` | `GET /signups`, `POST /signups/:id/approve`, `POST /signups/:id/reject`. |
+| `server/src/platform/models/SignupRequest.js`, `billing/billingEmails.js` | `message`; shown in the staff notice. |
+| `server/.env.example`, `README.md` | `WEBSITE_API_KEY`, the CORS note, API rows. |
+| `server/test/publicSignups.test.js` | **new.** Plans; key check; stored + notified; validation; honeypot; duplicate email; rate limits; API key; own 404 / 500; approve defaults and overrides (provisionTenant stubbed); refusals change nothing; retry after a provisioning / subscription failure, live subscription reused, company gone → provisioned again. `billingAccess.test.js` covers the routes' permissions. |
 
 ### Explicitly not touched
 
