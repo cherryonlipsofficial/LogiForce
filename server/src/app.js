@@ -5,6 +5,7 @@
  * Order matters:
  *   /api/health            no tenant, no auth
  *   /api/platform/*        platform console API, no tenant (its own 404)
+ *   /api/public/*          Logiforce.com's plans and sign-up form, no tenant (its own 404)
  *   /api/*                 resolveTenant, then the company routes
  */
 require('express-async-errors');
@@ -90,6 +91,10 @@ const createApp = () => {
   // Platform (product-owner) API — ABOVE tenant middleware. Its router ends with
   // its own 404, so /api/platform/* never falls through to resolveTenant.
   app.use('/api/platform', require('./platform/platform.routes'));
+
+  // Public website API (plans, subdomain check, sign-up form) — ABOVE tenant
+  // middleware too, with its own 404 and error handler.
+  app.use('/api/public', require('./platform/public.routes').createPublicRouter());
 
   // Tenant middleware: ALL /api routes below require a tenant
   app.use('/api', resolveTenant);
