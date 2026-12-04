@@ -1,9 +1,12 @@
 /**
  * Copy platform role templates into company databases.
  *
- * syncTenantRoles(tenant) makes the company's roles match the RoleTemplates
- * named in tenant.roleTemplateKeys, each limited to the company's ceiling
- * (tenantCeiling: core modules + enabledModules, never platform permissions):
+ * syncTenantRoles(tenant) makes the company's roles match the templates named
+ * in tenant.roleTemplateKeys, each limited to the company's ceiling
+ * (tenantCeiling: core modules + enabledModules, never platform permissions).
+ * For each key the company's own TenantRoleTemplate is used when it has one
+ * (its own version of a platform template, or a role only it has), otherwise
+ * the platform RoleTemplate (templatesForTenant).
  *
  * A template's role is found by templateKey first, then by name:
  *   - one role whose templateKey is the template's key
@@ -37,7 +40,10 @@
  *   3. A RoleTemplate's permissions, displayName, description or
  *      assignableByTenant change: after save(), call syncTenantsUsingTemplate
  *      and include its result in the response. A failed company does not undo
- *      the template edit.
+ *      the template edit. Companies with their own version of the template
+ *      are left alone.
+ *   4. A company's own template is created, edited, reset or deleted
+ *      (companyRoleTemplates.service.js): sync that company.
  *
  * Never logs or returns a URI.
  */
@@ -223,6 +229,21 @@ const planRoleSync = ({ roleTemplateKeys, ceiling, templates, roles }) => {
   return { upserts, deactivateIds, inactiveRoleIds, summary };
 };
 
+/**
+ * The templates a company's roles are copied from, for `keys`: the company's
+ * own TenantRoleTemplate for a key when it has one, else the platform
+ * RoleTemplate. Lean records; a key with neither is left out.
+ */
+const templatesForTenant = async (tenantKey, keys) => {
+  const { RoleTemplate, TenantRoleTemplate } = platformModels.getPlatformModels();
+  const [defaults, own] = await Promise.all([
+    RoleTemplate.find({ key: { $in: keys } }).lean(),
+    TenantRoleTemplate.find({ tenantKey, key: { $in: keys } }).lean(),
+  ]);
+  const ownKeys = new Set(own.map((t) => t.key));
+  return [...own, ...defaults.filter((t) => !ownKeys.has(t.key))];
+};
+
 const toPlain = (record) => (record && typeof record.toObject === 'function' ? record.toObject() : record);
 
 /**
@@ -246,10 +267,10 @@ const toPlain = (record) => (record && typeof record.toObject === 'function' ? r
  */
 const syncTenantRoles = async (tenant, { dryRun = false, actor = SYSTEM_ACTOR } = {}) => {
   const record = toPlain(tenant);
-  const { RoleTemplate, PlatformAuditLog } = platformModels.getPlatformModels();
+  const { PlatformAuditLog } = platformModels.getPlatformModels();
   const roleTemplateKeys = [...new Set(record.roleTemplateKeys || [])];
   const ceiling = tenantCeiling(record);
-  const templates = await RoleTemplate.find({ key: { $in: roleTemplateKeys } }).lean();
+  const templates = await templatesForTenant(record.key, roleTemplateKeys);
 
   const tenantConfig = mapTenantRecord(record); // throws if the company's URI can't be built
   const conn = dryRun
@@ -322,15 +343,22 @@ const syncTenantRoles = async (tenant, { dryRun = false, actor = SYSTEM_ACTOR } 
 };
 
 /**
- * Sync every company (any status) whose roleTemplateKeys include `templateKey`,
- * one at a time. A failure for one company is caught and reported; the others
- * still run.
+ * Sync every company (any status) whose roleTemplateKeys include the platform
+ * template `templateKey`, one at a time. Companies with their own version of
+ * it are skipped (listed in `customized`): the platform change doesn't reach
+ * them. A failure for one company is caught and reported; the others still run.
  *
- * @returns {Promise<{ ok: string[], failed: {key: string, error: string}[] }>}
+ * @returns {Promise<{ ok: string[], failed: {key: string, error: string}[], customized: string[] }>}
  */
 const syncTenantsUsingTemplate = async (templateKey, { actor = SYSTEM_ACTOR } = {}) => {
-  const { Tenant } = platformModels.getPlatformModels();
-  const tenants = await Tenant.find({ roleTemplateKeys: templateKey }).sort({ key: 1 }).lean();
+  const { Tenant, TenantRoleTemplate } = platformModels.getPlatformModels();
+  const [using, own] = await Promise.all([
+    Tenant.find({ roleTemplateKeys: templateKey }).sort({ key: 1 }).lean(),
+    TenantRoleTemplate.find({ key: templateKey }).select('tenantKey').lean(),
+  ]);
+  const ownedBy = new Set(own.map((t) => t.tenantKey));
+  const tenants = using.filter((t) => !ownedBy.has(t.key));
+  const customized = using.filter((t) => ownedBy.has(t.key)).map((t) => t.key);
   const ok = [];
   const failed = [];
 
@@ -344,7 +372,7 @@ const syncTenantsUsingTemplate = async (templateKey, { actor = SYSTEM_ACTOR } = 
       logger.error(`[RoleSync] ${tenant.key}: sync after template ${templateKey} changed failed: ${error}`);
     }
   }
-  return { ok, failed };
+  return { ok, failed, customized };
 };
 
-module.exports = { syncTenantRoles, syncTenantsUsingTemplate, planRoleSync };
+module.exports = { syncTenantRoles, syncTenantsUsingTemplate, planRoleSync, templatesForTenant };

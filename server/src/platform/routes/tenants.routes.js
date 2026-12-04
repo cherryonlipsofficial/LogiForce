@@ -7,6 +7,7 @@
 const express = require('express');
 const provisioning = require('../services/tenantProvisioning.service');
 const tenantAdmin = require('../services/tenantAdmin.service');
+const companyRoleTemplates = require('../services/companyRoleTemplates.service');
 const { requirePlatformPermission } = require('../middleware/protectPlatform');
 
 const router = express.Router();
@@ -87,6 +88,43 @@ router.post('/:key/archive', requirePlatformPermission('platform.tenants.suspend
 // POST /api/platform/tenants/:key/sync-roles — copy the role templates into the company again
 router.post('/:key/sync-roles', requirePlatformPermission('platform.tenants.manage_modules'), async (req, res) => {
   res.json({ success: true, ...(await tenantAdmin.resyncTenantRoles({ key: req.params.key, actor: actorOf(req) })) });
+});
+
+// ── The company's own role templates (services/companyRoleTemplates.service.js) ──
+
+const canViewTemplates = [canView, requirePlatformPermission('platform.role_templates.view')];
+const canManageTemplates = [canView, requirePlatformPermission('platform.role_templates.manage')];
+
+// GET /api/platform/tenants/:key/role-templates — every template as this company sees it
+router.get('/:key/role-templates', ...canViewTemplates, async (req, res) => {
+  res.json({ success: true, ...(await companyRoleTemplates.listCompanyRoleTemplates(req.params.key)) });
+});
+
+// POST /api/platform/tenants/:key/role-templates — { key, displayName, description?, permissions?, assignableByTenant? }:
+// a role only this company has; switched on and synced
+router.post('/:key/role-templates', ...canManageTemplates, async (req, res) => {
+  const result = await companyRoleTemplates.createCompanyRoleTemplate({
+    key: req.params.key, body: req.body || {}, actor: actorOf(req), req,
+  });
+  res.status(201).json({ success: true, ...result });
+});
+
+// PUT /api/platform/tenants/:key/role-templates/:templateKey — { displayName?, description?, permissions?,
+// assignableByTenant?, version? }: the company's version of the template (copied from the platform's on first edit)
+router.put('/:key/role-templates/:templateKey', ...canManageTemplates, async (req, res) => {
+  const result = await companyRoleTemplates.saveCompanyRoleTemplate({
+    key: req.params.key, templateKey: req.params.templateKey, body: req.body || {}, actor: actorOf(req), req,
+  });
+  res.json({ success: true, ...result });
+});
+
+// DELETE /api/platform/tenants/:key/role-templates/:templateKey — back to the platform template,
+// or (a role only this company has) delete it and switch it off
+router.delete('/:key/role-templates/:templateKey', ...canManageTemplates, async (req, res) => {
+  const result = await companyRoleTemplates.removeCompanyRoleTemplate({
+    key: req.params.key, templateKey: req.params.templateKey, actor: actorOf(req), req,
+  });
+  res.json({ success: true, ...result });
 });
 
 // POST /api/platform/tenants/:key/resend-invite — body { email? }

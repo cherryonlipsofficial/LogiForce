@@ -75,6 +75,7 @@ beforeEach(() => {
     { _id: new ObjectId(), key: 'admin' }, // retired
     { _id: new ObjectId(), key: 'manager' },
   ]);
+  platform.TenantRoleTemplate = makeModel([], { unique: [['tenantKey', 'key']] });
   setSettings({ notifyEmail: 'sales@logiforce.test' });
   addPlan({ modules: ['Drivers', 'Attendance'], limits: { maxUsers: 15 }, trialDays: 0 });
   prov.calls = [];

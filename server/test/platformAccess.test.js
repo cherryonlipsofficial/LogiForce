@@ -46,6 +46,7 @@ const reset = () => {
   platform.PlatformLoginChallenge = makeModel([]);
   platform.Tenant = makeModel([]);
   platform.RoleTemplate = makeModel([]);
+  platform.TenantRoleTemplate = makeModel([], { unique: [['tenantKey', 'key']] });
   mailed.length = 0;
 };
 

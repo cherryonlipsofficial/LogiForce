@@ -51,7 +51,8 @@ const PLATFORM_PERMISSIONS = Object.freeze({
   },
   'platform.role_templates.manage': {
     label: 'Edit role templates', group: 'Role templates',
-    description: 'Change role templates; the change is copied into every company that uses them',
+    description: 'Change role templates (copied into every company that uses them) and fit them to one company: '
+      + 'its own versions of them, and roles only it has',
   },
   'platform.users.view': {
     label: 'View platform users', group: 'Platform access',

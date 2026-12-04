@@ -95,6 +95,7 @@ const resetPlatform = () => {
   });
   platform.Tenant.db = { readyState: 1 }; // config/tenants.js checks the connection before querying
   platform.RoleTemplate = makeModel(ROLE_TEMPLATES.map((t) => ({ ...clone({ ...t, permissions: [...t.permissions] }), version: 1 })));
+  platform.TenantRoleTemplate = makeModel([], { unique: [['tenantKey', 'key']] });
   platform.PlatformRole = makeModel(systemRoleDocs());
   platform.PlatformUser = makeModel([owner, support]);
   platform.PlatformLoginChallenge = makeModel([]);

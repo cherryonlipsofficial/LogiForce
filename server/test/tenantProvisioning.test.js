@@ -60,6 +60,7 @@ const resetPlatform = () => {
     },
   });
   platform.RoleTemplate = makeModel(ROLE_TEMPLATES.map((t) => ({ ...clone({ ...t, permissions: [...t.permissions] }), version: 1 })));
+  platform.TenantRoleTemplate = makeModel([], { unique: [['tenantKey', 'key']] });
   platform.PlatformUser = makeModel([]);
   platform.PlatformRole = makeModel(systemRoleDocs());
   // Like the real record(): keeps only ip / user-agent from req.

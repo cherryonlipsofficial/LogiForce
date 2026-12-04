@@ -20,6 +20,7 @@ const {
   defaultRoles, ROLE_TEMPLATES, RETIRED_TEMPLATE_KEYS, TENANT_ADMIN_CORE_PERMISSIONS, TENANT_ADMIN_BUSINESS_PERMISSIONS,
 } = require('../src/config/defaultRoles');
 const roleTemplateSchema = require('../src/platform/models/RoleTemplate').schema;
+const tenantRoleTemplateSchema = require('../src/platform/models/TenantRoleTemplate').schema;
 const tenantRoleSchema = require('../src/modules/shared/Role').schema;
 const connectionManager = require('../src/config/connectionManager');
 const platformModels = require('../src/platform/models');
@@ -110,6 +111,39 @@ describe('RoleTemplate validation', () => {
   });
 });
 
+describe('TenantRoleTemplate schema', () => {
+  const m = new mongoose.Mongoose();
+  const TenantRoleTemplate = m.model('TenantRoleTemplate', tenantRoleTemplateSchema);
+
+  test('same rules as RoleTemplate, keyed per company', async () => {
+    await new TenantRoleTemplate({ tenantKey: 'acme', key: 'night_dispatch', displayName: 'N', permissions: ['drivers.view'] }).validate();
+    await assert.rejects(
+      new TenantRoleTemplate({ tenantKey: 'acme', key: 'x_role', displayName: 'X', permissions: ['roles.manage'] }).validate(),
+      /Platform permission/
+    );
+    await assert.rejects(new TenantRoleTemplate({ key: 'x_role', displayName: 'X' }).validate(), /tenantKey is required/);
+    await assert.rejects(new TenantRoleTemplate({ tenantKey: 'acme', key: '9x', displayName: 'X' }).validate(), /Role template key/);
+
+    const doc = new TenantRoleTemplate({ tenantKey: 'acme', key: 'x_role', displayName: 'X', permissions: ['drivers.view', 'drivers.view'] });
+    await doc.validate();
+    assert.deepEqual([...doc.permissions], ['drivers.view'], 'deduped');
+    assert.equal(doc.baseVersion, null);
+
+    const indexes = tenantRoleTemplateSchema.indexes();
+    assert.ok(indexes.some(([fields, opts]) => Object.keys(fields).join() === 'tenantKey,key' && opts.unique));
+    assert.ok(!tenantRoleTemplateSchema.path('key').options.unique, 'key alone is not unique');
+    assert.ok(roleTemplateSchema.path('key').options.unique, 'platform templates keep their unique key');
+  });
+
+  test('permission changes must go through save()', async () => {
+    // The pre hook refuses it before any database is needed.
+    await assert.rejects(
+      TenantRoleTemplate.updateOne({ key: 'x' }, { $set: { permissions: [] } }).exec(),
+      /TenantRoleTemplate permissions must be changed with doc\.save\(\)/
+    );
+  });
+});
+
 describe('tenant Role schema', () => {
   test('new fields and defaults; name keeps its unique index', () => {
     const m = new mongoose.Mongoose();
@@ -143,6 +177,7 @@ const matches = (doc, filter) => Object.entries(filter).every(([k, cond]) => mat
 const leanQuery = (fn) => ({
   lean: async () => clone(fn()),
   sort() { return this; },
+  select() { return this; },
 });
 
 const makeCompanyDb = (roles = [], users = []) => {
@@ -182,6 +217,7 @@ const makeCompanyDb = (roles = [], users = []) => {
 
 const platform = {
   templates: [],
+  companyTemplates: [], // TenantRoleTemplate records
   tenants: [],
   audit: [],
 };
@@ -190,6 +226,7 @@ const connectionCalls = [];
 
 platformModels.getPlatformModels = () => ({
   RoleTemplate: { find: ({ key }) => leanQuery(() => platform.templates.filter((t) => key.$in.includes(t.key))) },
+  TenantRoleTemplate: { find: (filter) => leanQuery(() => platform.companyTemplates.filter((t) => matches(t, filter))) },
   Tenant: { find: (filter) => leanQuery(() => platform.tenants.filter((t) => matches(t, filter)).sort((a, b) => a.key.localeCompare(b.key))) },
   PlatformAuditLog: { record: async (entry) => { platform.audit.push(clone(entry)); } },
 });
@@ -243,6 +280,7 @@ describe('syncTenantRoles', () => {
 
   beforeEach(() => {
     platform.templates = seededTemplates();
+    platform.companyTemplates = [];
     platform.audit = [];
     platform.tenants = [];
     companyDbs.clear();
@@ -455,6 +493,39 @@ describe('syncTenantRoles', () => {
     assert.ok(Array.isArray(audit.after.written));
   });
 
+  test("a company's own templates win over the platform's, still limited to its modules", async () => {
+    platform.companyTemplates = [
+      // Its own version of ops: Drivers view only, plus a Salary permission it hasn't the module for.
+      {
+        _id: new mongoose.Types.ObjectId(), tenantKey: tenant.key, key: 'ops', displayName: 'Acme ops', description: null,
+        permissions: ['drivers.view', 'salary.view'], assignableByTenant: true, version: 4, baseVersion: 1,
+      },
+      // A role only this company has.
+      {
+        _id: new mongoose.Types.ObjectId(), tenantKey: tenant.key, key: 'night_dispatch', displayName: 'Night dispatch',
+        permissions: ['drivers.view'], assignableByTenant: false, version: 1, baseVersion: null,
+      },
+      // Another company's version of sales: not used here.
+      {
+        _id: new mongoose.Types.ObjectId(), tenantKey: 'other-co', key: 'sales', displayName: 'Other sales',
+        permissions: [], assignableByTenant: true, version: 1, baseVersion: 1,
+      },
+    ];
+    tenant.roleTemplateKeys = [...tenant.roleTemplateKeys, 'night_dispatch'];
+
+    const summary = await syncTenantRoles(tenant, { actor: ACTOR });
+    assert.deepEqual(summary.missingTemplates, []);
+    const ops = roleNamed(db, 'ops');
+    assert.equal(ops.displayName, 'Acme ops');
+    assert.deepEqual(ops.permissions, ['drivers.view'], 'salary.view is outside the company ceiling');
+    assert.equal(ops.templateVersion, 4);
+    const night = roleNamed(db, 'night_dispatch');
+    assert.equal(night.managedBy, 'platform');
+    assert.equal(night.templateKey, 'night_dispatch');
+    assert.equal(night.assignableByTenant, false);
+    assert.notEqual(roleNamed(db, 'sales').displayName, 'Other sales');
+  });
+
   test('an unreachable company database rejects (company creation must stay provisioning)', async () => {
     const lost = makeTenant({ key: 'lost-co', status: 'provisioning', roleTemplateKeys: ['tenant_admin'] });
     await assert.rejects(syncTenantRoles(lost, { actor: ACTOR }), /cannot reach database/);
@@ -464,6 +535,7 @@ describe('syncTenantRoles', () => {
 describe('syncTenantsUsingTemplate', () => {
   test('edited template: every company using it (any status) gets the new version; failures are isolated', async () => {
     platform.templates = seededTemplates();
+    platform.companyTemplates = [];
     platform.audit = [];
     companyDbs.clear();
     const a = makeTenant({ key: 'alpha-co', status: 'active', enabledModules: ['Drivers'], roleTemplateKeys: ['tenant_admin', 'ops'] });
@@ -491,6 +563,25 @@ describe('syncTenantsUsingTemplate', () => {
     }
     assert.equal(roleNamed(companyDbs.get(d.dbName), 'ops'), undefined);
   });
+});
+
+test('syncTenantsUsingTemplate skips companies with their own version of the template', async () => {
+  platform.templates = seededTemplates();
+  platform.audit = [];
+  companyDbs.clear();
+  const a = makeTenant({ key: 'alpha-co', enabledModules: ['Drivers'], roleTemplateKeys: ['ops'] });
+  const b = makeTenant({ key: 'bravo-co', enabledModules: ['Drivers'], roleTemplateKeys: ['ops'] });
+  platform.tenants = [a, b];
+  platform.companyTemplates = [{
+    _id: new mongoose.Types.ObjectId(), tenantKey: 'bravo-co', key: 'ops', displayName: 'Bravo ops',
+    permissions: ['drivers.view'], assignableByTenant: true, version: 1, baseVersion: 1,
+  }];
+  for (const t of [a, b]) companyDbs.set(t.dbName, makeCompanyDb());
+
+  const result = await syncTenantsUsingTemplate('ops', { actor: ACTOR });
+  assert.deepEqual(result, { ok: ['alpha-co'], failed: [], customized: ['bravo-co'] });
+  assert.ok(roleNamed(companyDbs.get(a.dbName), 'ops'));
+  assert.equal(roleNamed(companyDbs.get(b.dbName), 'ops'), undefined, 'bravo-co was not synced');
 });
 
 describe('planRoleSync', () => {

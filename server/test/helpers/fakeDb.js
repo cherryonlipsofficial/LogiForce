@@ -6,6 +6,7 @@
  * $inc, $unset, $push (+ $each); upsert (updateOne, findOneAndUpdate).
  * Unique fields can be partial, like a partialFilterExpression:
  *   unique: ['key', { field: 'periodKey', when: (doc) => typeof doc.periodKey === 'string' }]
+ * and compound: unique: [['tenantKey', 'key']]
  * Queries support .sort() (one or more fields), .skip(), .limit().
  * Reads return deep copies (like .lean()).
  */
@@ -145,7 +146,7 @@ const query = (fn) => {
 /**
  * @param {object[]} docs
  * @param {object}   [options]
- * @param {string[]} [options.unique]   fields with a unique index
+ * @param {Array<string|string[]|object>} [options.unique]   fields (or field lists) with a unique index
  * @param {(doc) => void} [options.onCreate]  validation / defaults hook
  */
 const makeModel = (docs = [], { unique = [], onCreate } = {}) => {
@@ -161,11 +162,15 @@ const makeModel = (docs = [], { unique = [], onCreate } = {}) => {
       throw error;
     }
   };
-  const uniqueRules = unique.map((u) => (typeof u === 'string' ? { field: u, when: (d) => d[u] !== undefined } : u));
+  const uniqueRules = unique.map((u) => {
+    if (typeof u === 'string') return { fields: [u], when: (d) => d[u] !== undefined };
+    if (Array.isArray(u)) return { fields: u, when: (d) => u.every((f) => d[f] !== undefined) };
+    return { fields: [u.field], when: u.when };
+  });
   const checkUnique = (doc, except) => {
-    for (const { field, when } of uniqueRules) {
-      if (when(doc) && model.docs.some((d) => d !== except && when(d) && idEq(d[field], doc[field]))) {
-        const err = new Error(`E11000 duplicate key error collection: ${field}_1 dup key`);
+    for (const { fields, when } of uniqueRules) {
+      if (when(doc) && model.docs.some((d) => d !== except && when(d) && fields.every((f) => idEq(d[f], doc[f])))) {
+        const err = new Error(`E11000 duplicate key error collection: ${fields.join('_1_')}_1 dup key`);
         err.code = 11000;
         throw err;
       }
