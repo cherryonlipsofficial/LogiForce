@@ -31,20 +31,26 @@ export default function ForgotPassword() {
   const [method, setMethod] = useState('link'); // 'link' | 'otp'
   const [submitted, setSubmitted] = useState(false);
   const [submittedEmail, setSubmittedEmail] = useState('');
+  const [sendError, setSendError] = useState('');
 
   const onSubmit = async ({ email }) => {
+    setSendError('');
     try {
       if (method === 'otp') {
         await forgotPasswordOtp(email);
         // Both endpoints return 200 even when the email doesn't exist, so we
-        // can't gate navigation on the response. Take the user to the OTP
-        // screen — if no email arrives, they'll see "code is invalid" later.
+        // can't gate navigation on that. They do fail when the email could not
+        // be sent, and then we stay here and say so.
         navigate('/verify-otp', { state: { email, purpose: 'password_reset' } });
         return;
       }
       await forgotPassword(email);
-    } catch (_) {
-      // Backend always returns 200 to avoid enumeration; ignore network failures here too.
+    } catch (err) {
+      setSendError(
+        err.response?.data?.message
+          || "We couldn't send the email right now. Please check your connection and try again.",
+      );
+      return;
     }
     setSubmittedEmail(email);
     setSubmitted(true);
@@ -141,6 +147,12 @@ export default function ForgotPassword() {
                 </button>
               ))}
             </div>
+
+            {sendError && (
+              <div role="alert" style={{ color: '#f87171', fontSize: 12, lineHeight: 1.5, marginBottom: 12 }}>
+                {sendError}
+              </div>
+            )}
 
             <button
               type="submit"

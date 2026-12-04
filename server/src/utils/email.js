@@ -34,7 +34,10 @@ const initProvider = () => {
   const { Resend } = require('resend');
   resendClient = new Resend(apiKey);
   providerError = null;
-  logger.info('Email provider: Resend (HTTP API)');
+  logger.info('Email provider: Resend (HTTP API)', { from: defaultFromAddress() });
+  if (/@resend\.dev>?\s*$/i.test(defaultFromAddress())) {
+    logger.warn('EMAIL_FROM is the shared resend.dev sender: Resend delivers only to the address that owns RESEND_API_KEY, so password-reset and sign-in emails to anyone else are rejected. Verify your domain at resend.com/domains and set EMAIL_FROM to an address on it.');
+  }
 };
 
 const isEmailConfigured = () => {
