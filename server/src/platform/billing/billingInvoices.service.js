@@ -23,7 +23,7 @@ const {
   startOfUtcDay, addDays, periodLabel, periodKeyFor, computeInvoice,
 } = require('./billingMath');
 const { getBillingSettings, assertCanIssue, nextInvoiceNumber } = require('./billingSettings.service');
-const { BILLING_ACTOR, refreshDunning, isOverdue } = require('./billingDunning');
+const { BILLING_ACTOR, refreshStanding, isOverdue } = require('./billingDunning');
 const { INVOICE_STATUSES } = require('../models/billingShared');
 const { renderInvoicePdf } = require('./billingInvoicePdf');
 const billingEmails = require('./billingEmails');
@@ -258,7 +258,7 @@ const voidInvoice = async ({ invoiceId, reason, actor = BILLING_ACTOR, req, now 
     after: { status: 'void', reason: note },
     req,
   });
-  if (refresh) await refreshDunning(saved.subscriptionId, { now });
+  if (refresh) await refreshStanding(saved.subscriptionId, { now });
   return { invoice: saved };
 };
 

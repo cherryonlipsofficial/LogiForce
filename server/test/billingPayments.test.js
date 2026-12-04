@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const { recordPayment, reversePayment } = require('../src/platform/billing/billingPayments.service');
 const { voidInvoice } = require('../src/platform/billing/billingInvoices.service');
 const { nextInvoiceNumber } = require('../src/platform/billing/billingSettings.service');
-const { runBillingCycle } = require('../src/platform/billing/billingJobs');
+const { runBillingCycle } = require('../src/platform/billing/billingJob');
 const subs = require('../src/platform/billing/billingSubscriptions.service');
 const { setTenantStatus } = require('../src/platform/services/tenantAdmin.service');
 

@@ -60,10 +60,13 @@ function onListening() {
   // Daily salary approval reminder at 9:00 AM
   cron.schedule('0 9 * * *', runSalaryReminder);
 
-  // Subscription billing, hourly at :15 UTC on every server (each subscription
-  // is worked under its own lock). BILLING_JOB_DISABLED=true turns it off here.
-  // runBillingCycle never throws. See docs/SUBSCRIPTION_BILLING.md §4.3.
-  const { runBillingCycle } = require('./src/platform/billing/billingJobs');
+  // Subscription billing: once now, then hourly at :15 UTC, on every server
+  // (each subscription is worked under its own lock; one run at a time per
+  // process). The start-up run matters: Render instances sleep, so an hourly
+  // schedule alone can miss renewals for days. BILLING_JOB_DISABLED=true turns
+  // it off here. runBillingCycle never throws. docs/SUBSCRIPTION_BILLING.md §4.3.
+  const { runBillingCycle } = require('./src/platform/billing/billingJob');
+  runBillingCycle();
   cron.schedule('15 * * * *', () => runBillingCycle(), { timezone: 'Etc/UTC' });
 }
 

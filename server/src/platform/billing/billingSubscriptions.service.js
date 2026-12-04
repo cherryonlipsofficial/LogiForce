@@ -26,7 +26,7 @@ const {
 } = require('./billingMath');
 const { getBillingSettings, assertCanIssue } = require('./billingSettings.service');
 const { findSubscribablePlan } = require('./billingPlans.service');
-const { BILLING_ACTOR, refreshDunning, isOverdue } = require('./billingDunning');
+const { BILLING_ACTOR, refreshStanding, isOverdue } = require('./billingDunning');
 const {
   issueInvoice, voidInvoice, currentPeriodInvoice, invoiceReasonFor,
 } = require('./billingInvoices.service');
@@ -178,104 +178,176 @@ const billCurrentPeriod = async (sub, now) => {
 };
 
 /**
- * The billing job's work on one subscription, under its lock:
- *   period over → cancel (if scheduled), or renew (skipped while the company
- *   isn't active; never backfilled); then issue the period's invoice if due.
- * @returns {Promise<{ tenantKey, renewed?, cancelled?, skipped?, invoice? }>}
+ * The period that follows the current one. Normally nextPeriod(); but if an
+ * earlier run issued this renewal's invoice and then failed before advancing
+ * the subscription, that invoice's period is kept, so a crash on one day and a
+ * retry on the next (with "no backfill" restarting today) never bill twice.
+ */
+const renewalPeriod = async (sub, billingCycle, now) => {
+  const { SubscriptionInvoice } = platformModels.getPlatformModels();
+  const leftover = await SubscriptionInvoice.findOne({
+    subscriptionId: sub._id,
+    status: { $ne: 'void' },
+    'period.start': { $gte: sub.currentPeriodEnd },
+  }).sort({ 'period.start': -1 }).lean();
+  if (leftover) {
+    const start = startOfUtcDay(leftover.period.start);
+    const kept = start.getTime() === startOfUtcDay(sub.currentPeriodEnd).getTime();
+    return {
+      start, end: startOfUtcDay(leftover.period.end), anchorDay: kept ? sub.anchorDay : start.getUTCDate(), skipped: !kept,
+    };
+  }
+  return nextPeriod({ currentPeriodEnd: sub.currentPeriodEnd, billingCycle, anchorDay: sub.anchorDay }, now);
+};
+
+/**
+ * Renew a subscription whose period is over (company active, not cancelling),
+ * under the caller's lock. Invoice first, then advance:
+ *   1. apply pendingChange at the plan's current prices (dropped if the plan
+ *      is inactive or no longer offers the cycle);
+ *   2. work out the next period (never backfilled);
+ *   3. issue that period's invoice (a trial ending: its first invoice);
+ *   4. advance the subscription with a conditional update on
+ *      { _id, status, nextBillingAt }, nextBillingAt = the new period's end.
+ * If issuing fails nothing has moved, and the next run tries again. If the
+ * update finds the subscription changed, the invoice stands (the period key
+ * keeps it unique) and the subscription is left as it is.
+ * @returns {Promise<{ invoice, created, saved: object|null, fromTrial: boolean }>}
+ */
+const renewSubscription = async (sub, now) => {
+  const { TenantSubscription, SubscriptionPlan } = platformModels.getPlatformModels();
+
+  let snapshot = {};
+  let cycle = sub.billingCycle;
+  let dropped = null;
+  if (sub.pendingChange) {
+    const { planKey, billingCycle } = sub.pendingChange;
+    const plan = await SubscriptionPlan.findOne({ key: planKey }).lean();
+    if (plan?.isActive && plan.prices?.[billingCycle] !== null && plan.prices?.[billingCycle] !== undefined) {
+      snapshot = pricingSnapshot(plan, billingCycle);
+      cycle = billingCycle;
+    } else {
+      dropped = plan ? 'plan inactive or cycle no longer offered' : 'plan not found';
+    }
+  }
+
+  const next = await renewalPeriod(sub, cycle, now);
+  const fromTrial = sub.status === 'trialing';
+  const advanced = {
+    ...snapshot,
+    currentPeriodStart: next.start,
+    currentPeriodEnd: next.end,
+    anchorDay: next.anchorDay,
+    nextBillingAt: next.end,
+    pendingChange: null,
+    rebillInvoiceId: null,
+    ...(fromTrial ? { status: 'active' } : {}),
+  };
+
+  // 3. Invoice first: if this throws, the subscription hasn't moved.
+  const { invoice, created } = await issueInvoice(
+    { ...sub, ...advanced, billingCycle: cycle },
+    { now, reason: fromTrial ? 'trial_end' : 'renewal' }
+  );
+
+  // 4. Then advance, only if nobody else did meanwhile.
+  const saved = await TenantSubscription.findOneAndUpdate(
+    { _id: sub._id, status: sub.status, nextBillingAt: sub.nextBillingAt },
+    { $set: advanced },
+    { new: true }
+  ).lean();
+  if (!saved) {
+    logger.warn(`[Billing] ${sub.tenantKey}: changed while renewing; invoice ${invoice.invoiceNo} stands, subscription left as is`);
+    return { invoice, created, saved: null, fromTrial };
+  }
+
+  if (dropped) {
+    await audit(sub, 'subscription.dropPendingChange', {
+      before: { pendingChange: sub.pendingChange }, after: { pendingChange: null, why: dropped },
+    });
+  }
+  await audit(saved, fromTrial ? 'subscription.trialEnded' : 'subscription.renew', {
+    before: { period: periodLabel(sub.currentPeriodStart, sub.currentPeriodEnd), status: sub.status, ...snapshotOf(sub) },
+    after: {
+      period: periodLabel(next.start, next.end),
+      status: saved.status,
+      ...snapshotOf(saved),
+      invoiceNo: invoice.invoiceNo,
+      ...(next.skipped ? { restartedToday: true } : {}),
+    },
+  });
+  return { invoice, created, saved, fromTrial };
+};
+
+/**
+ * The billing job's work on one due subscription, under its lock:
+ *   - period over and cancelAtPeriodEnd → cancelled, whatever the company's
+ *     status (§2.1); audit subscription.ended;
+ *   - company not active → skipped (its database is never opened; billed on
+ *     reactivation, never backfilled);
+ *   - a plan change "now" interrupted → its replacement invoice is finished;
+ *   - period over → renewSubscription (invoice first, then advance; a trial
+ *     becomes active);
+ *   - otherwise, the running period's invoice if it is still to be issued.
+ * @returns {Promise<{ tenantKey, invoices: object[], renewed?, trialEnded?, cancelled?, skipped? } | { busy: true }>}
  */
 const syncSubscription = async (subscriptionId, now = new Date()) => {
   const run = await withSubscriptionLock(subscriptionId, now, async (locked) => {
-    const { TenantSubscription, Tenant, SubscriptionPlan } = platformModels.getPlatformModels();
-    const result = { tenantKey: locked.tenantKey };
+    const { TenantSubscription, Tenant } = platformModels.getPlatformModels();
+    const result = { tenantKey: locked.tenantKey, invoices: [] };
     if (!isLive(locked)) return result;
     let sub = locked;
-    const today = startOfUtcDay(now);
+    const periodOver = () => time(sub.currentPeriodEnd) <= startOfUtcDay(now).getTime();
 
-    if (time(sub.currentPeriodEnd) <= today.getTime()) {
-      if (sub.cancelAtPeriodEnd) {
-        const saved = await TenantSubscription.findOneAndUpdate(
-          { _id: sub._id, currentPeriodStart: sub.currentPeriodStart },
-          {
-            $set: {
-              status: 'cancelled', cancelledAt: now, cancelAtPeriodEnd: false, nextBillingAt: null, pendingChange: null,
-            },
-          },
-          { new: true }
-        ).lean();
-        if (saved) {
-          await audit(saved, 'subscription.cancel', {
-            before: { status: sub.status }, after: { status: 'cancelled', when: 'period_end', reason: sub.cancelReason },
-          });
-          result.cancelled = true;
-        }
-        return result;
-      }
-
-      const tenant = await Tenant.findOne({ key: sub.tenantKey }).lean();
-      if (tenant?.status !== 'active') {
-        result.skipped = `company is ${tenant?.status || 'missing'}`;
-        return result;
-      }
-
-      let snapshot = {};
-      let cycle = sub.billingCycle;
-      if (sub.pendingChange) {
-        const { planKey, billingCycle } = sub.pendingChange;
-        const plan = await SubscriptionPlan.findOne({ key: planKey }).lean();
-        if (plan?.isActive && plan.prices?.[billingCycle] !== null && plan.prices?.[billingCycle] !== undefined) {
-          snapshot = pricingSnapshot(plan, billingCycle);
-          cycle = billingCycle;
-        } else {
-          await audit(sub, 'subscription.dropPendingChange', {
-            before: { pendingChange: sub.pendingChange },
-            after: { pendingChange: null, why: plan ? 'plan inactive or cycle no longer offered' : 'plan not found' },
-          });
-        }
-      }
-
-      const next = nextPeriod({ currentPeriodEnd: sub.currentPeriodEnd, billingCycle: cycle, anchorDay: sub.anchorDay }, now);
-      const fromTrial = sub.status === 'trialing';
+    if (periodOver() && sub.cancelAtPeriodEnd) {
       const saved = await TenantSubscription.findOneAndUpdate(
-        { _id: sub._id, currentPeriodStart: sub.currentPeriodStart },
+        { _id: sub._id, status: sub.status, currentPeriodStart: sub.currentPeriodStart },
         {
           $set: {
-            ...snapshot,
-            currentPeriodStart: next.start,
-            currentPeriodEnd: next.end,
-            anchorDay: next.anchorDay,
-            nextBillingAt: now,
-            pendingChange: null,
-            ...(fromTrial ? { status: 'active' } : {}),
+            status: 'cancelled', cancelledAt: now, cancelAtPeriodEnd: false, nextBillingAt: null, pendingChange: null,
           },
         },
         { new: true }
       ).lean();
-      if (!saved) {
-        result.skipped = 'changed meanwhile';
-        return result;
+      if (saved) {
+        await audit(saved, 'subscription.ended', {
+          before: { status: sub.status, period: periodLabel(sub.currentPeriodStart, sub.currentPeriodEnd) },
+          after: { status: 'cancelled', when: 'period_end', reason: sub.cancelReason },
+        });
+        result.cancelled = true;
       }
-      await audit(saved, 'subscription.renew', {
-        before: { period: periodLabel(sub.currentPeriodStart, sub.currentPeriodEnd), status: sub.status, ...snapshotOf(sub) },
-        after: {
-          period: periodLabel(next.start, next.end),
-          status: saved.status,
-          ...snapshotOf(saved),
-          ...(next.skipped ? { restartedToday: true } : {}),
-        },
-      });
-      result.renewed = true;
-      sub = saved;
+      return result;
     }
 
-    if (['active', 'past_due'].includes(sub.status) && sub.nextBillingAt && time(sub.nextBillingAt) <= now.getTime()) {
-      const tenant = await Tenant.findOne({ key: sub.tenantKey }).lean();
-      if (tenant?.status !== 'active') {
-        result.skipped = `company is ${tenant?.status || 'missing'}`;
-        return result;
-      }
-      const billed = await billCurrentPeriod(sub, now);
-      if (billed) result.invoice = billed.invoice;
+    const tenant = await Tenant.findOne({ key: sub.tenantKey }).lean();
+    if (tenant?.status !== 'active') {
+      result.skipped = `company is ${tenant?.status || 'missing'}`;
+      return result;
     }
+
+    // A plan change "now" crashed part-way: replace that period's invoice before anything else.
+    if (sub.rebillInvoiceId && ['active', 'past_due'].includes(sub.status)) {
+      const billed = await billCurrentPeriod({ ...sub, nextBillingAt: sub.nextBillingAt || now }, now);
+      if (billed?.created) result.invoices.push(billed.invoice);
+      sub = await TenantSubscription.findById(sub._id).lean();
+      if (!sub || !isLive(sub)) return result;
+    }
+
+    if (periodOver()) {
+      const renewal = await renewSubscription(sub, now);
+      if (renewal.created) result.invoices.push(renewal.invoice);
+      if (!renewal.saved) {
+        result.skipped = 'changed meanwhile';
+      } else if (renewal.fromTrial) {
+        result.trialEnded = true;
+      } else {
+        result.renewed = true;
+      }
+      return result;
+    }
+
+    const billed = await billCurrentPeriod(sub, now);
+    if (billed?.created) result.invoices.push(billed.invoice);
     return result;
   }, { ifBusy: 'skip' });
   return run || { busy: true };
@@ -522,7 +594,7 @@ const changePlan = async ({
         ...snapshotOf(saved), when: 'now', period: periodLabel(saved.currentPeriodStart, saved.currentPeriodEnd), invoiceNo: billed?.invoice?.invoiceNo,
       },
     });
-    await refreshDunning(saved._id, { now });
+    await refreshStanding(saved._id, { now });
     return { invoice: billed?.invoice || null };
   });
   // Read again once the lock is released.
@@ -593,7 +665,7 @@ const cancelSubscription = async ({
     await audit(saved, 'subscription.cancel', {
       actor, req, before: { status: locked.status }, after: { status: 'cancelled', when: 'now', reason: note, voidedInvoice: voided?.invoiceNo },
     });
-    await refreshDunning(saved._id, { now });
+    await refreshStanding(saved._id, { now });
     return { voidedInvoice: voided };
   });
   return { subscription: await TenantSubscription.findById(sub._id).lean(), ...done };
@@ -656,7 +728,7 @@ const issueCurrentInvoice = async ({
       { _id: locked._id, currentPeriodStart: locked.currentPeriodStart },
       { $set: { nextBillingAt: locked.currentPeriodEnd, rebillInvoiceId: null } }
     );
-    await refreshDunning(locked._id, { now });
+    await refreshStanding(locked._id, { now });
     return issued;
   });
   return { subscription: await TenantSubscription.findById(sub._id).lean(), ...done };
