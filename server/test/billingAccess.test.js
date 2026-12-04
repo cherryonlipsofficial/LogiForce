@@ -263,13 +263,13 @@ const ROUTES = [
   {
     method: 'GET',
     path: () => '/platform/billing/signups?status=pending',
-    perms: ['platform.billing.view'],
+    perms: ['platform.signups.review'],
     check: (res) => assert.deepEqual(res.body.signups.map((s) => s.requestId), ['web-1']),
   },
   {
     method: 'POST',
     path: () => `/platform/billing/signups/${ctx.signupId}/approve`,
-    perms: ['platform.signups.review', 'platform.tenants.create'],
+    perms: ['platform.signups.review', 'platform.tenants.create', 'platform.billing.manage_subscriptions'],
     body: () => ({ discountPercent: 5 }),
     check: (res) => {
       assert.equal(res.body.tenantKey, 'gamma');

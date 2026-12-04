@@ -301,7 +301,10 @@ const syncSubscription = async (subscriptionId, now = new Date()) => {
 
     if (periodOver() && sub.cancelAtPeriodEnd) {
       const saved = await TenantSubscription.findOneAndUpdate(
-        { _id: sub._id, status: sub.status, currentPeriodStart: sub.currentPeriodStart },
+        // cancelAtPeriodEnd: true — an undo that landed meanwhile wins.
+        {
+          _id: sub._id, status: sub.status, currentPeriodStart: sub.currentPeriodStart, cancelAtPeriodEnd: true,
+        },
         {
           $set: {
             status: 'cancelled', cancelledAt: now, cancelAtPeriodEnd: false, nextBillingAt: null, pendingChange: null,
@@ -527,17 +530,23 @@ const changePlan = async ({
   const plan = await usablePlan(planKey, billingCycle);
 
   if (when === 'renewal') {
+    // Under the lock, so a renewal running right now can't apply the old
+    // pending change or wipe this one after it was saved.
     const pendingChange = { planKey: plan.key, billingCycle, requestedAt: now };
-    const saved = await TenantSubscription.findOneAndUpdate(
-      { _id: sub._id, status: { $in: LIVE_SUBSCRIPTION_STATUSES } },
-      { $set: { pendingChange } },
-      { new: true }
-    ).lean();
-    if (!saved) throw conflict('SUBSCRIPTION_NOT_LIVE', 'The subscription was cancelled meanwhile.');
-    await audit(saved, 'subscription.schedulePlanChange', {
-      actor, req, before: { pendingChange: sub.pendingChange ?? null }, after: { pendingChange },
+    const saved = await withSubscriptionLock(sub._id, now, async (locked) => {
+      assertLive(locked);
+      const updated = await TenantSubscription.findOneAndUpdate(
+        { _id: locked._id, status: { $in: LIVE_SUBSCRIPTION_STATUSES } },
+        { $set: { pendingChange } },
+        { new: true }
+      ).lean();
+      if (!updated) throw conflict('SUBSCRIPTION_NOT_LIVE', 'The subscription was cancelled meanwhile.');
+      await audit(updated, 'subscription.schedulePlanChange', {
+        actor, req, before: { pendingChange: locked.pendingChange ?? null }, after: { pendingChange },
+      });
+      return updated;
     });
-    return { subscription: saved, invoice: null };
+    return { subscription: await TenantSubscription.findById(saved._id).lean(), invoice: null };
   }
 
   const done = await withSubscriptionLock(sub._id, now, async (locked) => {
@@ -556,6 +565,10 @@ const changePlan = async ({
     }
 
     const today = startOfUtcDay(now);
+    if (time(locked.currentPeriodEnd) <= today.getTime()) {
+      // The job renews it first; re-billing a period that is over would bill the past.
+      throw conflict('CHANGE_AT_RENEWAL', 'The current period is over and waiting to be renewed; change the plan at renewal instead.');
+    }
     let periodEnd = locked.currentPeriodEnd;
     if (billingCycle !== locked.billingCycle) {
       periodEnd = periodEndFor(locked.currentPeriodStart, billingCycle, locked.anchorDay);
@@ -601,17 +614,24 @@ const changePlan = async ({
   return { subscription: await TenantSubscription.findById(sub._id).lean(), ...done };
 };
 
-const clearPendingChange = async ({ tenantKey, actor = BILLING_ACTOR, req } = {}) => {
+const clearPendingChange = async ({
+  tenantKey, actor = BILLING_ACTOR, req, now = new Date(),
+} = {}) => {
   const { TenantSubscription } = platformModels.getPlatformModels();
   const sub = await findSubscriptionOr404(tenantKey);
   if (!sub.pendingChange) return { subscription: sub, changed: false };
-  const saved = await TenantSubscription.findOneAndUpdate(
-    { _id: sub._id }, { $set: { pendingChange: null } }, { new: true }
-  ).lean();
-  await audit(saved, 'subscription.clearPendingChange', {
-    actor, req, before: { pendingChange: sub.pendingChange }, after: { pendingChange: null },
+  // Under the lock: a renewal running right now would otherwise still apply it.
+  const changed = await withSubscriptionLock(sub._id, now, async (locked) => {
+    if (!locked.pendingChange) return false;
+    const saved = await TenantSubscription.findOneAndUpdate(
+      { _id: locked._id }, { $set: { pendingChange: null } }, { new: true }
+    ).lean();
+    await audit(saved, 'subscription.clearPendingChange', {
+      actor, req, before: { pendingChange: locked.pendingChange }, after: { pendingChange: null },
+    });
+    return true;
   });
-  return { subscription: saved, changed: true };
+  return { subscription: await TenantSubscription.findById(sub._id).lean(), changed };
 };
 
 /**
@@ -629,16 +649,25 @@ const cancelSubscription = async ({
   assertLive(sub);
 
   if (when === 'period_end') {
-    const saved = await TenantSubscription.findOneAndUpdate(
-      { _id: sub._id, status: { $in: LIVE_SUBSCRIPTION_STATUSES } },
-      { $set: { cancelAtPeriodEnd: true, cancelReason: note } },
-      { new: true }
-    ).lean();
-    if (!saved) throw conflict('SUBSCRIPTION_NOT_LIVE', 'The subscription was cancelled meanwhile.');
-    await audit(saved, 'subscription.scheduleCancel', {
-      actor, req, before: { cancelAtPeriodEnd: sub.cancelAtPeriodEnd }, after: { cancelAtPeriodEnd: true, reason: note, at: saved.currentPeriodEnd },
+    // Under the lock, so the period it ends at (in the audit entry too) is
+    // the one the job sees, not one a renewal is replacing right now.
+    const saved = await withSubscriptionLock(sub._id, now, async (locked) => {
+      assertLive(locked);
+      const updated = await TenantSubscription.findOneAndUpdate(
+        { _id: locked._id, status: { $in: LIVE_SUBSCRIPTION_STATUSES } },
+        { $set: { cancelAtPeriodEnd: true, cancelReason: note } },
+        { new: true }
+      ).lean();
+      if (!updated) throw conflict('SUBSCRIPTION_NOT_LIVE', 'The subscription was cancelled meanwhile.');
+      await audit(updated, 'subscription.scheduleCancel', {
+        actor,
+        req,
+        before: { cancelAtPeriodEnd: locked.cancelAtPeriodEnd },
+        after: { cancelAtPeriodEnd: true, reason: note, at: updated.currentPeriodEnd },
+      });
+      return updated;
     });
-    return { subscription: saved, voidedInvoice: null };
+    return { subscription: await TenantSubscription.findById(saved._id).lean(), voidedInvoice: null };
   }
 
   const done = await withSubscriptionLock(sub._id, now, async (locked) => {
@@ -646,6 +675,13 @@ const cancelSubscription = async ({
     const current = voidCurrentInvoice ? await currentPeriodInvoice(locked) : null;
     if (current && current.amountPaid > 0) {
       throw conflict('INVOICE_HAS_PAYMENT', `${current.invoiceNo} has a payment, so it can't be voided.`);
+    }
+    // Void first: if that fails (a payment landed meanwhile) nothing has changed.
+    let voided = null;
+    if (current) {
+      voided = (await voidInvoice({
+        invoiceId: current._id, reason: `Subscription cancelled${note ? `: ${note}` : ''}`, actor, req, now, refresh: false,
+      })).invoice;
     }
     const saved = await TenantSubscription.findOneAndUpdate(
       { _id: locked._id, status: { $in: LIVE_SUBSCRIPTION_STATUSES } },
@@ -656,12 +692,6 @@ const cancelSubscription = async ({
       },
       { new: true }
     ).lean();
-    let voided = null;
-    if (current) {
-      voided = (await voidInvoice({
-        invoiceId: current._id, reason: `Subscription cancelled${note ? `: ${note}` : ''}`, actor, req, now, refresh: false,
-      })).invoice;
-    }
     await audit(saved, 'subscription.cancel', {
       actor, req, before: { status: locked.status }, after: { status: 'cancelled', when: 'now', reason: note, voidedInvoice: voided?.invoiceNo },
     });
@@ -671,21 +701,30 @@ const cancelSubscription = async ({
   return { subscription: await TenantSubscription.findById(sub._id).lean(), ...done };
 };
 
-const undoCancel = async ({ tenantKey, actor = BILLING_ACTOR, req } = {}) => {
+const undoCancel = async ({
+  tenantKey, actor = BILLING_ACTOR, req, now = new Date(),
+} = {}) => {
   const { TenantSubscription } = platformModels.getPlatformModels();
   const sub = await findSubscriptionOr404(tenantKey);
   assertLive(sub);
   if (!sub.cancelAtPeriodEnd) return { subscription: sub, changed: false };
-  const saved = await TenantSubscription.findOneAndUpdate(
-    { _id: sub._id, status: { $in: LIVE_SUBSCRIPTION_STATUSES } },
-    { $set: { cancelAtPeriodEnd: false, cancelReason: '' } },
-    { new: true }
-  ).lean();
-  if (!saved) throw conflict('SUBSCRIPTION_NOT_LIVE', 'The subscription was cancelled meanwhile.');
-  await audit(saved, 'subscription.undoCancel', {
-    actor, req, before: { cancelAtPeriodEnd: true }, after: { cancelAtPeriodEnd: false },
+  // Under the lock: the job ending the subscription at this moment either
+  // finishes first (then this is SUBSCRIPTION_NOT_LIVE) or sees the undo.
+  const changed = await withSubscriptionLock(sub._id, now, async (locked) => {
+    assertLive(locked);
+    if (!locked.cancelAtPeriodEnd) return false;
+    const saved = await TenantSubscription.findOneAndUpdate(
+      { _id: locked._id, status: { $in: LIVE_SUBSCRIPTION_STATUSES } },
+      { $set: { cancelAtPeriodEnd: false, cancelReason: '' } },
+      { new: true }
+    ).lean();
+    if (!saved) throw conflict('SUBSCRIPTION_NOT_LIVE', 'The subscription was cancelled meanwhile.');
+    await audit(saved, 'subscription.undoCancel', {
+      actor, req, before: { cancelAtPeriodEnd: true }, after: { cancelAtPeriodEnd: false },
+    });
+    return true;
   });
-  return { subscription: saved, changed: true };
+  return { subscription: await TenantSubscription.findById(sub._id).lean(), changed };
 };
 
 /**

@@ -17,6 +17,7 @@
  *
  * Never logs or returns a URI.
  */
+const logger = require('../../utils/logger');
 const connectionManager = require('../../config/connectionManager');
 const { getModelForConnection } = require('../../config/modelRegistry');
 const { mapTenantRecord, redactUris, invalidateTenantCache } = require('../../config/tenants');
@@ -320,10 +321,15 @@ const updateTenant = async ({ key, body, actor = SYSTEM_ACTOR, req } = {}) => {
 const clearBillingSuspension = async (tenantKey) => {
   const { TenantSubscription } = platformModels.getPlatformModels();
   if (!TenantSubscription) return; // only tests that fake an older set of platform models
-  await TenantSubscription.updateOne(
-    { tenantKey, suspendedForNonPayment: true },
-    { $set: { suspendedForNonPayment: false } }
-  );
+  try {
+    await TenantSubscription.updateOne(
+      { tenantKey, suspendedForNonPayment: true },
+      { $set: { suspendedForNonPayment: false } }
+    );
+  } catch (err) {
+    // Never let billing fail a status change that is already saved (or skip its audit entry).
+    logger.error(`[Billing] Could not clear the billing suspension mark of "${tenantKey}": ${err?.message}`);
+  }
 };
 
 const STATUS_CHANGES = Object.freeze({
