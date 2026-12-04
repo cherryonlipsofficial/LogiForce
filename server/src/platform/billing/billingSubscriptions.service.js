@@ -22,8 +22,11 @@ const logger = require('../../utils/logger');
 const platformModels = require('../models');
 const { LIVE_SUBSCRIPTION_STATUSES, SUBSCRIPTION_STATUSES } = require('../models/billingShared');
 const {
-  round2, startOfUtcDay, addDays, periodEndFor, periodLabel, nextPeriod, pricingSnapshot, monthlyValue,
+  round2, startOfUtcDay, addDays, periodEndFor, periodLabel, nextPeriod, pricingSnapshot,
 } = require('./billingMath');
+const {
+  PAYING_STATUSES, addAmount, subscriptionMonthlyValues, monthlyRecurringByCurrency,
+} = require('./billingMrr');
 const { getBillingSettings, assertCanIssue } = require('./billingSettings.service');
 const { findSubscribablePlan } = require('./billingPlans.service');
 const { BILLING_ACTOR, refreshStanding, isOverdue } = require('./billingDunning');
@@ -903,12 +906,6 @@ const companySubscription = async (tenantKey, { now = new Date() } = {}) => {
   };
 };
 
-const addTo = (map, currency, amount) => {
-  const row = map[currency] || { amount: 0, count: 0 };
-  map[currency] = { amount: round2(row.amount + amount), count: row.count + 1 };
-  return map;
-};
-
 /**
  * Headline figures for the console (GET /billing/summary). Reads only the
  * platform collections: no company database is opened.
@@ -917,6 +914,7 @@ const addTo = (map, currency, amount) => {
  *   monthlyRecurring   per currency: { amount, count } over active and past_due
  *                      subscriptions, per month after discount, before VAT;
  *                      extra drivers as counted on each one's latest invoice
+ *                      (billingMrr.js, shared with the platform dashboard)
  *   outstanding        per currency: { amount, count } of open invoices' balances
  *   overdue            the same for open invoices past their due date
  *   pendingSignups     website sign-ups waiting for a decision
@@ -935,29 +933,16 @@ const billingSummary = async ({ now = new Date() } = {}) => {
   for (const sub of subs) subscriptions[sub.status] = (subscriptions[sub.status] || 0) + 1;
   subscriptions.live = LIVE_SUBSCRIPTION_STATUSES.reduce((n, st) => n + (subscriptions[st] || 0), 0);
 
-  const paying = subs.filter((sub) => ['active', 'past_due'].includes(sub.status));
-  const latest = paying.length
-    ? await SubscriptionInvoice.find({ subscriptionId: { $in: paying.map((sub) => sub._id) }, status: { $ne: 'void' } })
-      .select('subscriptionId activeDrivers issueDate invoiceNo').sort({ issueDate: -1, invoiceNo: -1 }).lean()
-    : [];
-  const driversOf = new Map();
-  for (const inv of latest) {
-    const id = String(inv.subscriptionId);
-    if (!driversOf.has(id)) driversOf.set(id, inv.activeDrivers ?? 0);
-  }
-  const monthlyRecurring = {};
-  for (const sub of paying) {
-    if (!sub.pricing) continue;
-    addTo(monthlyRecurring, sub.pricing.currency, monthlyValue(sub, driversOf.get(String(sub._id)) ?? 0));
-  }
+  const paying = subs.filter((sub) => PAYING_STATUSES.includes(sub.status));
+  const monthlyRecurring = monthlyRecurringByCurrency(await subscriptionMonthlyValues(paying));
 
   const outstanding = {};
   const overdue = {};
   for (const inv of open) {
     const balance = round2(inv.total - inv.amountPaid);
     if (!(balance > 0)) continue;
-    addTo(outstanding, inv.currency, balance);
-    if (isOverdue(inv, now)) addTo(overdue, inv.currency, balance);
+    addAmount(outstanding, inv.currency, balance);
+    if (isOverdue(inv, now)) addAmount(overdue, inv.currency, balance);
   }
 
   return {

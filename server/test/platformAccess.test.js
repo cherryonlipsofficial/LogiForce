@@ -86,15 +86,22 @@ describe('permission catalogue', () => {
     for (const key of Object.keys(PERMISSIONS)) assert.ok(!isPlatformPermission(key), key);
   });
 
-  test('Owner holds every permission; Support holds exactly the defaults', () => {
+  test('Owner holds every permission; Support and Finance hold exactly the defaults', () => {
     assert.deepEqual([...SYSTEM_PLATFORM_ROLES.platform_owner.permissions].sort(), [...PLATFORM_PERMISSION_KEYS].sort());
+    // platform.tenants.usage was added on purpose with the platform dashboard (counts only, no money).
     assert.deepEqual([...SYSTEM_PLATFORM_ROLES.platform_support.permissions].sort(), [
       'platform.audit.view',
       'platform.role_templates.view',
       'platform.tenant_admins.resend_invite',
       'platform.tenant_admins.reset_password',
+      'platform.tenants.usage',
       'platform.tenants.view',
     ]);
+    assert.deepEqual([...SYSTEM_PLATFORM_ROLES.platform_finance.permissions].sort(), [
+      'platform.billing.record_payments',
+      'platform.billing.view',
+    ]);
+    assert.equal(SYSTEM_PLATFORM_ROLES.platform_finance.isSystem, false);
   });
 
   test('/auth/me returns the permissions from the role', async () => {

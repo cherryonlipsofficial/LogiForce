@@ -16,7 +16,8 @@
  *   3. creates the platform roles from SYSTEM_PLATFORM_ROLES
  *      (config/platformPermissions.js) that are missing. The locked
  *      platform_owner role's stored permission list is refreshed to the code
- *      list; platform_support is never changed once it exists (Owners edit it);
+ *      list; platform_support and platform_finance are never changed once
+ *      they exist (Owners edit them);
  *   4. prints created / updated / skipped per collection.
  * It creates no company, no user and no business data.
  * Every create/update is written to platform_audit_logs as actor 'system'.

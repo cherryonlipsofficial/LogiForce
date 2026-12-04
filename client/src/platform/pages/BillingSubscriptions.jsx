@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { listSubscriptions, getBillingSummary, runBillingJob } from '../api/platformApi';
@@ -86,7 +86,14 @@ export default function BillingSubscriptions() {
     onError: (err) => toast.error(platformErrorMessage(err, 'Could not run billing')),
   });
 
-  const [status, setStatus] = useState('');
+  // ?status= (e.g. from a Dashboard tile) picks the status filter.
+  const [params, setParams] = useSearchParams();
+  const status = STATUSES.some(([k]) => k === params.get('status')) ? params.get('status') : '';
+  const setStatus = (value) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set('status', value); else next.delete('status');
+    setParams(next, { replace: true });
+  };
   const [search, setSearch] = useState('');
   const { data, isLoading, error } = useQuery({
     queryKey: ['platform', 'billing', 'subscriptions', { status, search }],

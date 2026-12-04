@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { listTenants } from '../api/platformApi';
 import { platformErrorMessage } from '../api/platformAxios';
@@ -18,7 +18,14 @@ const STATUSES = ['', 'active', 'suspended', 'provisioning', 'archived'];
 export default function Companies() {
   // Support (and anyone else without platform.tenants.create) sees no "New company" button.
   const canCreate = usePlatformPermission('platform.tenants.create');
-  const [status, setStatus] = useState('');
+  // ?status= (e.g. from a Dashboard tile) picks the status filter.
+  const [params, setParams] = useSearchParams();
+  const status = STATUSES.includes(params.get('status') || '') ? params.get('status') || '' : '';
+  const setStatus = (value) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set('status', value); else next.delete('status');
+    setParams(next, { replace: true });
+  };
   const [search, setSearch] = useState('');
   const [creating, setCreating] = useState(false);
 

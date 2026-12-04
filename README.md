@@ -61,6 +61,7 @@ Platform permissions (`server/src/config/platformPermissions.js`) are separate f
 | `platform.tenants.edit` | Change a company's name, contact, user limit, self sign-up |
 | `platform.tenants.manage_modules` | Change a company's modules and allowed roles; re-run its role sync |
 | `platform.tenants.suspend` | Suspend, reactivate, archive |
+| `platform.tenants.usage` | See each active company's counts of users, drivers, clients and suppliers, and when its users last signed in (counts only, never records) |
 | `platform.tenant_admins.invite` | Add a company admin (emailed a set-password link) |
 | `platform.tenant_admins.resend_invite` | Resend a company admin's invite |
 | `platform.tenant_admins.reset_password` | Email a company admin a reset link (nobody sees a password) |
@@ -78,7 +79,10 @@ Platform permissions (`server/src/config/platformPermissions.js`) are separate f
 Platform roles:
 
 - **Platform Owner** (`platform_owner`) — every permission. Locked: it can't be edited or deleted, and its list always follows the code. There is no hidden "if owner then allow"; the Owner's access is this list.
-- **Client Support** (`platform_support`) — by default `tenants.view`, `tenant_admins.resend_invite`, `tenant_admins.reset_password`, `role_templates.view`, `audit.view`. Support can't create, suspend or archive companies, change modules or allowed roles, edit role templates, or manage platform users. An Owner can edit this role or create others.
+- **Client Support** (`platform_support`) — by default `tenants.view`, `tenants.usage`, `tenant_admins.resend_invite`, `tenant_admins.reset_password`, `role_templates.view`, `audit.view`. Support can't create, suspend or archive companies, change modules or allowed roles, edit role templates, or manage platform users, and sees no money. An Owner can edit this role or create others.
+- **Finance** (`platform_finance`) — by default `billing.view` and `billing.record_payments`: revenue, subscriptions, invoices and payments, and no company operations data. An Owner can edit it (for example add `billing.manage_subscriptions` to let Finance void invoices, resend invoice emails and change plans).
+
+`npm run platform:seed` (and `platform:create-owner`) create a default role that is missing but never change one that exists. On an installation set up before the platform dashboard, a seed adds the Finance role, but an existing Client Support role does **not** gain `platform.tenants.usage`: an Owner turns it on under **Platform roles** (Client Support → *View company usage*).
 
 Rules, enforced by the server: you can only give a role (or put permissions in a role) that you hold yourself; nobody can change their own role or permissions or deactivate themselves; only an Owner can make someone an Owner; there is always at least one active Owner.
 
@@ -92,6 +96,24 @@ The platform role templates are the defaults every company starts from. A platfo
 - **Add a role only that company has.** Its key can't be a platform template's. It is switched on for the company (added to `roleTemplateKeys`) and synced at once. Deleting it switches it off there; users on it keep it but it grants nothing until they get another role.
 
 Each company's copy follows the same rules as a platform template: no platform permissions, `tenant_admin` can never be assignable by the company, permissions of modules the company has switched off are kept but not given, and `version` goes up when its permissions change (send it back as `version` to be refused with `TEMPLATE_STALE` if someone else saved first). Every change is audited (`tenantRoleTemplate.customize`, `.update`, `.reset`, `.create`, `.delete`, with the company's key) and synced into the company when the role is switched on there.
+
+### Platform dashboard
+
+Every platform user lands on **Dashboard** (`/platform/dashboard`). It shows only the sections the user's platform role allows; each section has its own API route behind its own permission, so the server refuses the rest (`403 PLATFORM_FORBIDDEN`) and a section only ever returns the fields its permission allows. Editing a role under **Platform roles** changes both what its users see and what the API returns them; nothing is decided by role name.
+
+| Section | Route `GET /api/platform/dashboard/…` | Permission | Owner | Finance | Client Support |
+|---|---|---|---|---|---|
+| Companies — counts by status, new per month, set-ups that failed or stalled, suspended companies, module adoption, newest; each company's subscription standing as a label only | `/companies` | `platform.tenants.view` | ✓ | – | ✓ |
+| Company usage — per active company: active users against the limit, drivers, clients, suppliers, last sign-in, whether an admin ever signed in; flags | `/usage` | `platform.tenants.usage` | ✓ | – | ✓ |
+| Revenue & billing — MRR, ARR, outstanding, overdue, invoiced and collected (each against last month), subscriptions, receivables aging, most overdue invoices, plan mix, invoices due, failed invoice emails, VAT per quarter | `/finance` | `platform.billing.view` | ✓ | ✓ | – |
+| Sign-ups waiting | `/signups` | `platform.signups.review` | ✓ | – | – |
+| Recent activity — the last 20 audit entries (never their before/after; billing entries only with `platform.billing.view`) and sign-in lockouts | `/activity` | `platform.audit.view` | ✓ | – | ✓ |
+| Platform team | `/team` | `platform.users.view` | ✓ | – | – |
+
+- **No money outside Revenue & billing.** The Companies and Usage responses carry no amount, price, currency, discount or VAT field.
+- **Money** follows billing: per currency (never added across currencies), void invoices and reversed payments left out, overdue and aging in whole UTC days, MRR computed by the same helper as `/billing/summary`. "Last month" MRR/ARR is an estimate (today's prices; the platform keeps no price history).
+- **Usage** reads only active companies' databases (counts and the latest sign-in date, never a record), 5 at a time with a 5-second limit each; a company that can't be read shows as such and the others still load. The result is kept for 5 minutes per server; *Refresh* (`?refresh=1`) reads again.
+- **Adding a section**: one entry in `client/src/platform/components/dashboardSections.js` (key, title, permission, component) and its route in `server/src/platform/routes/dashboard.routes.js`.
 
 ### Subscription billing
 
@@ -262,6 +284,7 @@ Every route below the auth routes needs a platform token and the permission show
 | POST, PATCH, DELETE | /roles[/:key] | Create, edit, delete a platform role | `platform.roles.manage` |
 | GET | /audit-logs, /audit-logs/actions | Paged; filters `action`, `targetType`, `targetKey`, `tenantKey`, `actor`, `from`, `to` | `platform.audit.view` |
 | GET | /meta | Modules and the company permission catalogue | `platform.tenants.view` or `platform.role_templates.view` |
+| GET | /dashboard/companies, /usage, /finance, /signups, /activity, /team | Dashboard sections (see [Platform dashboard](#platform-dashboard)); `/usage?refresh=1` skips the 5-minute cache | `platform.tenants.view`, `.tenants.usage`, `.billing.view`, `.signups.review`, `.audit.view`, `.users.view` respectively |
 | GET | /billing/summary | Subscriptions by status; MRR, outstanding and overdue balances by currency; sign-ups waiting | `platform.billing.view` |
 | POST | /billing/run | Run the billing job now; `{ summary }`, `409 BILLING_JOB_RUNNING` while a run is in progress on that server | `platform.billing.manage_subscriptions` |
 | GET | /billing/plans | Every plan with its `subscriberCount`, and the modules a plan can include | `platform.billing.view` |

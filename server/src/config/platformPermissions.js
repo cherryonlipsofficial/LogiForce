@@ -33,6 +33,11 @@ const PLATFORM_PERMISSIONS = Object.freeze({
     label: 'Suspend, reactivate and archive', group: 'Companies',
     description: 'Block or restore a company\'s access. Archiving keeps the data',
   },
+  'platform.tenants.usage': {
+    label: 'View company usage', group: 'Companies',
+    description: 'See each active company\'s counts of users, drivers, clients and suppliers, and when its users '
+      + 'last signed in. Counts only, never records',
+  },
   'platform.tenant_admins.invite': {
     label: 'Invite company admins', group: 'Company admins',
     description: 'Add an admin to a company and email them a set-password link',
@@ -103,6 +108,7 @@ const isPlatformPermissionKey = (key) => typeof key === 'string'
 
 const PLATFORM_OWNER_ROLE_KEY = 'platform_owner';
 const PLATFORM_SUPPORT_ROLE_KEY = 'platform_support';
+const PLATFORM_FINANCE_ROLE_KEY = 'platform_finance';
 
 /**
  * Roles every platform database has. They are written by the bootstrap
@@ -114,7 +120,9 @@ const PLATFORM_SUPPORT_ROLE_KEY = 'platform_support';
  * be edited or deleted. That list is the Owner's only source of access: there
  * is no "if owner then allow" anywhere.
  *
- * platform_support is only a starting point; an Owner can edit it.
+ * platform_support and platform_finance are only starting points; an Owner
+ * can edit them. `npm run platform:seed` creates a missing one but never
+ * changes one that exists.
  */
 const SYSTEM_PLATFORM_ROLES = Object.freeze({
   [PLATFORM_OWNER_ROLE_KEY]: Object.freeze({
@@ -130,10 +138,21 @@ const SYSTEM_PLATFORM_ROLES = Object.freeze({
     description: 'Views companies and helps their admins get in',
     permissions: Object.freeze([
       'platform.tenants.view',
+      'platform.tenants.usage',
       'platform.tenant_admins.resend_invite',
       'platform.tenant_admins.reset_password',
       'platform.role_templates.view',
       'platform.audit.view',
+    ]),
+    isSystem: false,
+  }),
+  [PLATFORM_FINANCE_ROLE_KEY]: Object.freeze({
+    key: PLATFORM_FINANCE_ROLE_KEY,
+    displayName: 'Finance',
+    description: 'Revenue, subscriptions, invoices and payments',
+    permissions: Object.freeze([
+      'platform.billing.view',
+      'platform.billing.record_payments',
     ]),
     isSystem: false,
   }),
@@ -169,6 +188,7 @@ module.exports = {
   PLATFORM_PERMISSION_KEYS,
   PLATFORM_OWNER_ROLE_KEY,
   PLATFORM_SUPPORT_ROLE_KEY,
+  PLATFORM_FINANCE_ROLE_KEY,
   SYSTEM_PLATFORM_ROLES,
   isPlatformPermissionKey,
   isLockedPlatformRole,

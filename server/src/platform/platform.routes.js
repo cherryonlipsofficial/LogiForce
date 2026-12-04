@@ -107,6 +107,7 @@ router.use('/users', platformAccessRoutes.users);
 router.use('/roles', platformAccessRoutes.roles);
 router.use('/billing', require('./routes/billing.routes'));
 router.use('/signup-requests', require('./routes/signupRequests.routes'));
+router.use('/dashboard', require('./routes/dashboard.routes'));
 
 // GET /api/platform/audit-logs?page=&limit=&action=&targetType=&targetKey=&actor=&from=&to=
 router.get('/audit-logs', canReadAudit, handle((req) => platformAudit.listAuditLogs(req.query)));
