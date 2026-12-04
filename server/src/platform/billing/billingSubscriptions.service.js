@@ -11,7 +11,7 @@
  *   billingSummary      GET    /api/platform/billing/summary
  *   syncSubscription    the billing job's step for one subscription (renew, invoice)
  *   listSubscriptions, getSubscriptionDetail   GET /api/platform/billing/subscriptions[/:tenantKey]
- *   companySubscription GET    /api/billing/subscription (the company app)
+ *   companySubscription GET    /api/subscription (the company app)
  *
  * Anything that issues or voids invoices runs under the subscription's lock
  * (withSubscriptionLock), so two servers, or a server and a staff action,
@@ -809,17 +809,28 @@ const getSubscriptionDetail = async (tenantKey, { now = new Date() } = {}) => {
   };
 };
 
+// The day the job issues the next invoice: the end of the trial or of the
+// current period; none once cancelled or set to end at the period end.
+const nextInvoiceDate = (sub) => {
+  if (sub.status === 'cancelled' || sub.cancelAtPeriodEnd) return null;
+  return (sub.status === 'trialing' ? sub.trialEndsAt : sub.currentPeriodEnd) || null;
+};
+
 /**
- * What a company sees of its own subscription (GET /api/billing/subscription):
- * plan, cycle, status, period, pending change / cancellation and its invoices.
- * No payments, staff notes or billing internals.
+ * What a company sees of its own subscription (GET /api/subscription): plan,
+ * cycle, status, period, next invoice date, pending change / cancellation, its
+ * invoices (not the voided ones) and the seller's bank details to pay into.
+ * No payments, staff notes or billing internals. Reads only; never writes.
  * `{ subscription: null }` for a company without one.
  */
 const companySubscription = async (tenantKey, { now = new Date() } = {}) => {
   const { TenantSubscription, SubscriptionInvoice, SubscriptionPlan } = platformModels.getPlatformModels();
   const sub = await TenantSubscription.findOne({ tenantKey: normaliseKey(tenantKey) }).lean();
   if (!sub) return { subscription: null };
-  const invoices = await SubscriptionInvoice.find({ tenantKey: sub.tenantKey }).sort({ issueDate: -1, invoiceNo: -1 }).lean();
+  const settings = await getBillingSettings();
+  // A voided invoice was never owed: the company doesn't see it.
+  const invoices = await SubscriptionInvoice.find({ tenantKey: sub.tenantKey, status: { $ne: 'void' } })
+    .sort({ issueDate: -1, invoiceNo: -1 }).lean();
   let pendingChange = null;
   if (sub.pendingChange?.planKey) {
     const plan = await SubscriptionPlan.findOne({ key: sub.pendingChange.planKey }).select('name').lean();
@@ -845,9 +856,11 @@ const companySubscription = async (tenantKey, { now = new Date() } = {}) => {
       cancelAtPeriodEnd: sub.cancelAtPeriodEnd,
       cancelledAt: sub.cancelledAt,
       pendingChange,
+      nextInvoiceDate: nextInvoiceDate(sub),
       billingContact: pick(sub.billingContact || {}, ['name', 'email', 'phone', 'address', 'trn']),
     },
     invoices: invoices.map((i) => invoiceSummary(i, now)),
+    bank: pick(settings.bank || {}, ['accountName', 'bankName', 'accountNo', 'iban', 'swift']),
   };
 };
 

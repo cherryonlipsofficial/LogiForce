@@ -5,7 +5,7 @@
  *       Client Support (defaults unchanged), 403 for a role without the route's
  *       permission, allowed with exactly that permission
  *   /api/platform/public/*  404 without SIGNUP_API_KEY, 401 with a wrong key
- *   /api/billing/*          the company's own subscription only, settings.manage
+ *   /api/subscription/*     the company's own subscription only, settings.manage
  *
  * No MongoDB: test/helpers/billingFixture.js; the real routers, platform and
  * company auth middleware run on top.
@@ -27,6 +27,7 @@ const { signPlatformToken } = require('../src/platform/services/platformAuth.ser
 const provisioning = require('../src/platform/services/tenantProvisioning.service');
 const subs = require('../src/platform/billing/billingSubscriptions.service');
 const payments = require('../src/platform/billing/billingPayments.service');
+const invoiceService = require('../src/platform/billing/billingInvoices.service');
 const { TENANT_TOKEN_AUDIENCE } = require('../src/modules/shared/auth.service');
 
 const {
@@ -120,7 +121,7 @@ before(async () => {
     };
     return next();
   });
-  app.use('/api/billing', require('../src/modules/shared/billing.routes'));
+  app.use('/api/subscription', require('../src/modules/shared/subscription.routes'));
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => res.status(500).json({ success: false, message: err.message }));
   await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
@@ -472,7 +473,7 @@ describe('public website routes (X-Signup-Key)', () => {
 
 // ── Company app ──
 
-describe('company billing routes (/api/billing)', () => {
+describe('company subscription routes (/api/subscription)', () => {
   const companyToken = (tenantKey, permissions) => {
     const id = new ObjectId();
     companyUsers.set(String(id), {
@@ -484,24 +485,24 @@ describe('company billing routes (/api/billing)', () => {
     });
     return jwt.sign({ id: String(id), tid: tenantKey }, process.env.JWT_SECRET, { audience: TENANT_TOKEN_AUDIENCE });
   };
-  const get = (tenantKey, path, token) => call('GET', `/billing${path}`, {
+  const get = (tenantKey, path, token) => call('GET', `/subscription${path}`, {
     headers: { 'x-tenant': tenantKey, ...(token ? { authorization: `Bearer ${token}` } : {}) },
   });
 
   test('needs a company token and settings.manage', async () => {
-    assert.equal((await get('acme', '/subscription')).status, 401);
+    assert.equal((await get('acme', '')).status, 401);
     const viewer = companyToken('acme', ['drivers.view']);
-    const refused = await get('acme', '/subscription', viewer);
+    const refused = await get('acme', '', viewer);
     assert.equal(refused.status, 403);
     assert.equal(refused.body.requiredPermission, 'settings.manage');
     const otherCompany = companyToken('beta', ['settings.manage']);
-    assert.equal((await get('acme', '/subscription', otherCompany)).status, 401, 'a token of another company');
+    assert.equal((await get('acme', '', otherCompany)).status, 401, 'a token of another company');
     const staffToken = signPlatformToken(owner);
-    assert.equal((await get('acme', '/subscription', staffToken)).status, 401, 'a platform token');
+    assert.equal((await get('acme', '', staffToken)).status, 401, 'a platform token');
   });
 
   test('{ subscription: null } for a company without one', async () => {
-    const res = await get('beta', '/subscription', companyToken('beta', ['settings.manage']));
+    const res = await get('beta', '', companyToken('beta', ['settings.manage']));
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, { success: true, data: { subscription: null } });
   });
@@ -512,7 +513,7 @@ describe('company billing routes (/api/billing)', () => {
     await payments.recordPayment({
       invoiceId: ctx.invoiceId, amount: 77.5, method: 'cash', receivedAt: new Date(), reference: 'R-9', actor: STAFF,
     });
-    const res = await get('acme', '/subscription', companyToken('acme', ['settings.manage']));
+    const res = await get('acme', '', companyToken('acme', ['settings.manage']));
     assert.equal(res.status, 200);
     const { subscription, invoices } = res.body.data;
     assert.equal(subscription.planName, 'Growth');
@@ -528,6 +529,35 @@ describe('company billing routes (/api/billing)', () => {
     );
     assert.ok(!('payments' in invoices[0]));
     assert.ok(!JSON.stringify(res.body).includes('R-9'), 'no payment references');
+    assert.equal(subscription.nextInvoiceDate, subOf('acme').currentPeriodEnd.toISOString());
+    assert.deepEqual(res.body.data.bank, {
+      accountName: 'LogiForce Technologies FZ-LLC', bankName: 'Emirates NBD', accountNo: '1010101010', iban: 'AE070331234567890123456', swift: 'EBILAEAD',
+    });
+  });
+
+  test('no next invoice date once set to end at the period end', async () => {
+    subOf('acme').cancelAtPeriodEnd = true;
+    const res = await get('acme', '', companyToken('acme', ['settings.manage']));
+    assert.equal(res.body.data.subscription.nextInvoiceDate, null);
+  });
+
+  test('voided invoices are neither listed nor downloadable', async () => {
+    await invoiceService.voidInvoice({ invoiceId: ctx.invoiceId, reason: 'Issued by mistake', actor: STAFF });
+    const token = companyToken('acme', ['settings.manage']);
+    const res = await get('acme', '', token);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.data.invoices, []);
+    assert.ok(!JSON.stringify(res.body).includes('Issued by mistake'));
+    const pdf = await get('acme', `/invoices/${ctx.invoiceId}/pdf`, token);
+    assert.equal(pdf.status, 404);
+  });
+
+  test('reads only: nothing in the platform database changes', async () => {
+    const before = JSON.stringify([platform.TenantSubscription.docs, platform.SubscriptionInvoice.docs, platform.BillingSettings.docs]);
+    const token = companyToken('acme', ['settings.manage']);
+    await get('acme', '', token);
+    await get('acme', `/invoices/${ctx.invoiceId}/pdf`, token);
+    assert.equal(JSON.stringify([platform.TenantSubscription.docs, platform.SubscriptionInvoice.docs, platform.BillingSettings.docs]), before);
   });
 
   test('its own invoice PDF; another company\'s invoice is 404', async () => {

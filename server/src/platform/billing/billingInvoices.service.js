@@ -7,7 +7,7 @@
  *   invoicePdf         GET  /api/platform/billing/invoices/:id/pdf
  *   listInvoices       GET  /api/platform/billing/invoices  (status, overdue, tenantKey, search, from/to, page)
  *   getInvoice         GET  /api/platform/billing/invoices/:id
- *   companyInvoicePdf  GET  /api/billing/invoices/:id/pdf  (the company's own only)
+ *   companyInvoicePdf  GET  /api/subscription/invoices/:id/pdf  (the company's own only)
  *
  * An invoice is a snapshot: seller, bill-to, plan, lines and totals are copied
  * in at issue and never change. One live invoice per subscription period
@@ -355,11 +355,15 @@ const getInvoice = async (id, { now = new Date() } = {}) => {
   return { invoice: { ...invoice, overdue: isOverdue(invoice, now) } };
 };
 
-/** The PDF of one of `tenantKey`'s own invoices; any other invoice is "not found". */
+/**
+ * The PDF of one of `tenantKey`'s own invoices. Any other company's invoice,
+ * and a voided one (the company never sees those), is "not found".
+ */
 const companyInvoicePdf = async (tenantKey, id) => {
-  const { invoice, pdf, filename } = await invoicePdf(id);
+  const invoice = await findInvoiceOr404(id);
   if (invoice.tenantKey !== String(tenantKey || '').trim().toLowerCase()) throw notFound('No such invoice');
-  return { pdf, filename };
+  if (invoice.status === 'void') throw notFound('No such invoice');
+  return { pdf: await renderInvoicePdf(invoice), filename: `${invoice.invoiceNo}.pdf` };
 };
 
 module.exports = {
