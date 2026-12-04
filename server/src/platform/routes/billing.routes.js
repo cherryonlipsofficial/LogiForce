@@ -12,6 +12,7 @@ const payments = require('../billing/billingPayments.service');
 const settings = require('../billing/billingSettings.service');
 const { assertKnownFields } = require('../billing/schemaCheck');
 const { requirePlatformPermission } = require('../middleware/protectPlatform');
+const { MODULES, CORE_MODULES } = require('../../config/permissions');
 
 const router = express.Router();
 
@@ -35,8 +36,10 @@ const send = (res, result, status = 200) => {
 
 // ── Plans ──
 
-// GET /billing/plans — every plan, inactive ones included
-router.get('/plans', canView, async (req, res) => send(res, await plans.listPlans()));
+// GET /billing/plans — every plan, inactive ones included, and the modules a plan can switch on
+router.get('/plans', canView, async (req, res) => send(res, {
+  ...(await plans.listPlans()), modules: MODULES, coreModules: CORE_MODULES,
+}));
 
 // POST /billing/plans
 router.post('/plans', canManagePlans, async (req, res) => {

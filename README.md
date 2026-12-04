@@ -68,6 +68,12 @@ Platform permissions (`server/src/config/platformPermissions.js`) are separate f
 | `platform.users.view` / `.manage` | See / invite, re-role, deactivate platform users |
 | `platform.roles.manage` | Create, edit, delete platform roles |
 | `platform.audit.view` | Read the platform audit log |
+| `platform.billing.view` | See plans, subscriptions, invoices, payments; download invoice PDFs |
+| `platform.billing.manage_plans` | Create, edit, activate / deactivate plans |
+| `platform.billing.manage_subscriptions` | Start, change, cancel / undo subscriptions; void invoices; resend invoice emails |
+| `platform.billing.record_payments` | Record and reverse payments |
+| `platform.billing.settings` | Seller details, VAT, terms, numbering prefix, emails, auto-suspend |
+| `platform.signups.review` | See website sign-ups; reject; approve (also needs `platform.tenants.create` and `platform.billing.manage_subscriptions`) |
 
 Platform roles:
 
@@ -77,6 +83,17 @@ Platform roles:
 Rules, enforced by the server: you can only give a role (or put permissions in a role) that you hold yourself; nobody can change their own role or permissions or deactivate themselves; only an Owner can make someone an Owner; there is always at least one active Owner.
 
 Inside a company the rules are unchanged: a company admin manages their own users and grants access only within their own access, but can't create or edit roles (roles come from the platform's role templates).
+
+### Subscription billing
+
+LogiForce bills companies on subscription plans (full design: [`docs/SUBSCRIPTION_BILLING.md`](docs/SUBSCRIPTION_BILLING.md)). A company with no subscription behaves exactly as before: nothing is billed, nothing changes for its users.
+
+- **Plans** (console → *Plans*): base price per cycle (monthly / quarterly / yearly; a cycle without a price isn't offered), a price per active driver above an included number, user limit, modules, trial days, and whether the website lists it. A plan change only affects new subscriptions and plan changes: a subscription keeps the prices it started on.
+- **Subscriptions** (company page → *Subscription*): start one (with or without a trial), change plan at the renewal or now, cancel at the period end or now, undo. Periods are whole UTC days anchored to the start day (clamped to the month's end); a period missed while billing couldn't run is never back-billed.
+- **Invoices**: issued on the first day of each period by the billing job (hourly at :15 UTC on every server; each subscription is worked under its own lock, and one invoice per period is guaranteed by a unique index). Each one is a UAE tax invoice snapshot (seller and buyer TRN, lines, discount, VAT, total, amount in words, bank details) numbered `<prefix>-<year>-<seq>`, emailed as a PDF to the company's billing contact when *Email invoices* is on. Payments are recorded by hand (bank transfer, cheque, cash, card) and can be reversed with a reason; an invoice with nothing paid on it can be voided.
+- **Overdue**: an unpaid invoice past its due date makes the subscription *past due*. *Suspend companies automatically* is **off** by default; when on, a company more than `graceDays` past due is suspended and reactivated once paid — unless staff changed its status meanwhile.
+- **Website sign-ups**: the marketing site's server calls `/api/platform/public/*` with `X-Signup-Key` (`SIGNUP_API_KEY`). Requests wait under *Sign-ups*; approving sets the company up and starts its subscription in one resumable step.
+- **Companies** see a read-only *Subscription* section under Settings (users with `settings.manage`), with their invoices as PDFs, only when they have a subscription.
 
 ## Prerequisites
 
@@ -96,6 +113,7 @@ Inside a company the rules are unchanged: a company admin manages their own user
    It refuses if an active Owner already exists. It first creates the platform roles and default role templates. The password is never an argument: on a terminal you are asked for it twice without echo; with `--link` (or without a terminal) it prints a one-time set-password link valid for 24 hours instead. If the only Owner is ever locked out: `npm run platform:create-owner -- --email you@example.com --reset-password [--link]`.
 4. **Sign in** at `https://admin.<APP_DOMAIN>` (or `/platform` on any host) and create companies with **New company**. Each one gets its database, indexes, roles, default settings and an admin who is emailed a set-password link to `https://<key>.<APP_DOMAIN>`. If a step fails the company stays in `provisioning` with the error shown; fix the cause and create it again with the same key to resume. Companies are never deleted through the API: **Archive** blocks access and keeps the data.
 5. **Add platform staff** under **Platform users** (e.g. Client Support).
+6. **Billing** (optional): fill in *Billing settings* (the seller's legal name and TRN are needed before any invoice is issued), create *Plans*, then start subscriptions from a company's page. After deploying billing, run `npm run platform:seed` once so the billing collections' indexes (above all the one that allows a single invoice per period) are created.
 
 ### Registering companies that already have a database
 
@@ -218,8 +236,32 @@ Every route below the auth routes needs a platform token and the permission show
 | POST, PATCH, DELETE | /roles[/:key] | Create, edit, delete a platform role | `platform.roles.manage` |
 | GET | /audit-logs, /audit-logs/actions | Paged; filters `action`, `targetType`, `targetKey`, `tenantKey`, `actor`, `from`, `to` | `platform.audit.view` |
 | GET | /meta | Modules and the company permission catalogue | `platform.tenants.view` or `platform.role_templates.view` |
+| GET | /billing/plans | Every plan, and the modules a plan can include | `platform.billing.view` |
+| POST, PATCH | /billing/plans, /billing/plans/:key | Create / edit a plan | `platform.billing.manage_plans` |
+| POST | /billing/plans/:key/activate, /deactivate | | `platform.billing.manage_plans` |
+| GET | /billing/subscriptions, /billing/subscriptions/:tenantKey | List (`?status=&search=`); one with its invoices and balance | `platform.billing.view` |
+| POST | /billing/subscriptions | `{ tenantKey, planKey, billingCycle, trialDays?, discountPercent?, billingContact?, notes? }` | `platform.billing.manage_subscriptions` |
+| PATCH | /billing/subscriptions/:tenantKey | `{ billingContact?, discountPercent?, notes? }` | `platform.billing.manage_subscriptions` |
+| POST | /billing/subscriptions/:tenantKey/change-plan | `{ planKey, billingCycle, when: 'renewal' \| 'now' }` | `platform.billing.manage_subscriptions` |
+| DELETE | /billing/subscriptions/:tenantKey/pending-change | Drop a scheduled plan change | `platform.billing.manage_subscriptions` |
+| POST | /billing/subscriptions/:tenantKey/cancel, /undo-cancel | `{ when: 'period_end' \| 'now', reason?, voidCurrentInvoice? }` | `platform.billing.manage_subscriptions` |
+| GET | /billing/invoices, /billing/invoices/:id, /billing/invoices/:id/pdf | List (`?tenantKey=&status=&overdue=&page=`, 50 a page), detail, PDF | `platform.billing.view` |
+| POST | /billing/invoices/:id/void, /billing/invoices/:id/email | `{ reason }`; send it again | `platform.billing.manage_subscriptions` |
+| POST | /billing/invoices/:id/payments, /payments/:paymentId/reverse | `{ amount, method, receivedAt, reference?, note? }`; `{ reason }` | `platform.billing.record_payments` |
+| GET, PATCH | /billing/settings | Seller, bank, VAT, terms, prefix, emails, auto-suspend | `platform.billing.view` / `platform.billing.settings` |
+| GET | /signup-requests, /signup-requests/:id | Website sign-ups (`?status=`); one with its pre-filled approve form | `platform.signups.review` |
+| POST | /signup-requests/:id/approve, /reject | The approve form (provisions + subscribes; resumable); `{ reason }` | `platform.signups.review` (+ `platform.tenants.create`, `platform.billing.manage_subscriptions` to approve) |
+| GET | /public/plans, /public/key-availability?key= | For the website: public plans; whether a key is free | `X-Signup-Key` (404 when `SIGNUP_API_KEY` is unset; rate limited) |
+| POST | /public/signup-requests | `{ requestId, company, admin, contact?, planKey, billingCycle, billingContact? }`; idempotent on `requestId` | `X-Signup-Key` |
 
 Tenant keys: a lowercase letter, then 2–30 lowercase letters, digits or hyphens (`/^[a-z][a-z0-9-]{2,30}$/`), and not reserved (`www`, `api`, `admin`, `app`, `platform`, `mail`, `static`, …). The database is `logiforce_<key>` (hyphens become underscores).
+
+### Billing (company, `/api/billing`)
+
+| Method | Endpoint | Description | Permission |
+|--------|----------|-------------|------------|
+| GET | /api/billing/subscription | The company's own subscription and invoices; `{ subscription: null }` without one | settings.manage |
+| GET | /api/billing/invoices/:id/pdf | One of the company's own invoices as a PDF (any other is 404) | settings.manage |
 
 ### Users and roles (company)
 
@@ -334,6 +376,8 @@ Tenant keys: a lowercase letter, then 2–30 lowercase letters, digits or hyphen
 | CLIENT_URL | Extra allowed CORS origins, comma-separated (`*.<APP_DOMAIN>` and localhost are always allowed) | (empty) |
 | RESEND_API_KEY / EMAIL_FROM | Transactional email (sign-in codes, invites, reset links) | (required unless `EMAIL_DEV_LOG=true`) |
 | EMAIL_DEV_LOG | Log emails to the console instead of sending — local dev only | false |
+| SIGNUP_API_KEY | Shared secret the website's server sends in `X-Signup-Key`; unset = the public sign-up routes answer 404 | (unset) |
+| BILLING_JOB_DISABLED | `true` stops the hourly billing job on this server | false |
 | VITE_API_URL | API base URL (client build) | https://logiforce.onrender.com/api |
 | VITE_APP_DOMAIN | Same as `APP_DOMAIN`, for the client build | (required in production) |
 | VITE_DEV_TENANT | Company key the client sends on localhost or any host outside `VITE_APP_DOMAIN` | (none) |

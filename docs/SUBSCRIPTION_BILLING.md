@@ -1,7 +1,7 @@
 # Subscription billing — design and implementation plan
 
-Status: **steps 1–3 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
-routes and wiring). Step 4 (console and company UI) below is the plan.
+Status: **steps 1–4 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
+routes and wiring; console and company UI).
 
 LogiForce sells itself to companies (tenants) on subscription plans. Clients will pick a plan on the future
 website (Logiforce.com); platform staff approve them in the platform console, and the platform invoices each
@@ -500,14 +500,20 @@ All new code in `server/src/platform/billing/`.
 | `server/test/billingAccess.test.js` | **new.** Every console route: 401; 403 for Support; 403 for a role missing any one of its permissions; allowed with exactly them. Errors keep status and code; invoice and subscription filters. Public: 404 without `SIGNUP_API_KEY`, 401 for a missing / wrong key or a staff token, 200 / 201 with it. Company: needs `settings.manage` and its own company's token, `{ subscription: null }` without one, no payment internals or notes, never another company's invoice PDF. |
 | `server/test/signupRequests.test.js` | **new.** Stored and notified; idempotent on `requestId`; validation; key availability; pre-filled form; reject; approve (with / without trial); bad form changes nothing; resumes after a provisioning, subscription or finish failure without repeating work; a crash after provisioning adopts its own company, never a stranger's; concurrent approvals. |
 
-### Step 4 — Console and company UI
+### Step 4 — Console and company UI ✅
 
-Platform console: Plans (list, create / edit, activate / deactivate), Invoices (filters, PDF, record / reverse
-payment, void, resend email), Sign-ups (queue, approve form, reject), Billing settings (auto-suspend clearly OFF by
-default), and a Subscription card on the company page (start, change plan, cancel / undo, update). Nav entries
-behind `platform.billing.view` / `platform.signups.review` / `platform.billing.settings`. Company app: a read-only
-`SubscriptionPanel` under Settings that renders nothing when `subscription` is `null`. README: billing section,
-permissions rows, API tables, env vars, `platform:seed` note.
+| File | Change |
+|---|---|
+| `server/src/platform/routes/billing.routes.js` | `GET /billing/plans` also returns `modules` and `coreModules`, for the plan form's module list. |
+| `client/src/platform/api/platformApi.js` | Billing and sign-up calls (§7.1); the invoice PDF as a blob. |
+| `client/src/platform/components/nav.js` | Sign-ups (`platform.signups.review`), Subscriptions, Invoices, Plans (`platform.billing.view`), Billing settings (`platform.billing.settings`). |
+| `client/src/platform/components/billingFormat.js`, `billingBadges.jsx` | **new.** Money, UTC days, a period's last day (`end − 1 day`, as invoices print it), PDF open / download; status badges (an open invoice past due shows *Overdue*). |
+| `client/src/platform/components/InvoiceModal.jsx` | **new.** Lines, totals, payments; record (pre-filled with the balance) / reverse a payment, void (nothing paid), email again, PDF. |
+| `client/src/platform/components/SubscriptionCard.jsx` | **new.** On the company page: start (trial, discount, billing contact), change plan (renewal / now), don't switch, cancel (period end / now, void the current invoice) / undo, edit; its invoices. |
+| `client/src/platform/pages/BillingPlans.jsx`, `BillingSubscriptions.jsx`, `BillingInvoices.jsx`, `BillingSettings.jsx`, `SignupRequests.jsx` | **new.** Plans (create / edit, activate / deactivate); subscriptions (search, status); invoices (filters in the URL, paging); settings (only changed fields sent; auto-suspend shown OFF by default); sign-ups (queue by status, the pre-filled approve form, reject with a reason). |
+| `client/src/platform/PlatformApp.jsx`, `pages/CompanyDetail.jsx` | Routes; the Subscription card (with `platform.billing.view`, not while provisioning). |
+| `client/src/api/billingApi.js`, `client/src/components/settings/SubscriptionPanel.jsx`, `client/src/pages/Settings/Settings.jsx` | **new** read-only company panel under Settings (`settings.manage`): plan, price, period, balance, notices, invoices as PDFs. Renders nothing when `subscription` is `null`. |
+| `README.md` | Billing section, permission rows, API tables, env vars, `platform:seed` note. |
 
 ### Explicitly not touched
 
