@@ -160,6 +160,15 @@ const ROUTES = [
     },
   },
   {
+    method: 'POST',
+    path: () => '/platform/billing/run',
+    perms: ['platform.billing.manage_subscriptions'],
+    check: (res) => {
+      assert.equal(res.body.summary.alreadyRunning, false);
+      assert.deepEqual(res.body.summary.failed, []);
+    },
+  },
+  {
     method: 'GET',
     path: () => '/platform/billing/plans',
     perms: ['platform.billing.view'],
@@ -325,6 +334,18 @@ describe('console billing routes: 401 / 403 / allowed with the permission', () =
     assert.equal(res.body.invoices.length, 1);
     assert.equal(res.body.balance, 577.5);
     assert.equal(res.body.tenant.name, 'Acme LLC');
+  });
+
+  test('POST /billing/run while a run is in progress here: 409 BILLING_JOB_RUNNING', async () => {
+    const billingJob = require('../src/platform/billing/billingJob');
+    const real = billingJob.runBillingCycle;
+    billingJob.runBillingCycle = async () => ({ alreadyRunning: true });
+    try {
+      const res = await call('POST', '/platform/billing/run', { as: owner });
+      assert.deepEqual([res.status, res.body.code], [409, 'BILLING_JOB_RUNNING']);
+    } finally {
+      billingJob.runBillingCycle = real;
+    }
   });
 
   test('service errors keep their status and code', async () => {

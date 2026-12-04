@@ -1,7 +1,8 @@
 # Subscription billing — design and implementation plan
 
-Status: **steps 1–5 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
-routes and wiring; console and company UI; billing operations: summary, manual issue, plan access, invoice filters).
+Status: **steps 1–6 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
+routes and wiring; console and company UI; billing operations: summary, manual issue, plan access, invoice filters;
+the scheduled billing job: invoice first, start-up run, one run per process, suspension through `setTenantStatus`).
 
 LogiForce sells itself to companies (tenants) on subscription plans. Clients will pick a plan on the future
 website (Logiforce.com); platform staff approve them in the platform console, and the platform invoices each
@@ -18,9 +19,10 @@ A company with no subscription behaves exactly as today. Concretely:
   - new keys in `config/platformPermissions.js` (step 1);
   - an optional `attachments` argument to `utils/email.js#sendMail` (step 2; ignored when absent);
   - one extra `updateOne` in `tenantAdmin.setTenantStatus` that clears the subscription's
-    `suspendedForNonPayment` flag on every staff status change (step 2, §4.5);
+    `suspendedForNonPayment` flag on every status change (step 2, §4.5); billing suspends and reactivates through
+    that same function, with its own actor (step 6);
   - router mounts, one rate limiter (`publicSignupLimiter`), one cron line and two `.env.example` entries
-    (step 3); a Settings panel and console pages (step 4).
+    (step 3); a Settings panel and console pages (step 4); a start-up run of the billing job (step 6).
 - The `Tenant` model is **not** changed.
 - The billing job only ever looks at `tenant_subscriptions` and `subscription_invoices`. With no subscriptions it
   does a couple of empty queries and stops. It opens a company database only to count drivers when it issues an
@@ -184,23 +186,36 @@ plan is inactive (`409 PLAN_INACTIVE`) or doesn't offer the cycle (`409 PLAN_CYC
    winner's invoice. A zero total is stored as `paid`.
 5. Audit `invoice.issue`; then, if `emailInvoices`, email it with the PDF (failure → `emailError`).
 
-### 4.3 The billing job (`runBillingCycle(now)`, hourly at :15 UTC, every server)
+### 4.3 The billing job (`billingJob.js#runBillingCycle({ now })`)
 
-Never throws; one subscription's failure is logged and the next one carries on; returns a summary.
-`BILLING_JOB_DISABLED=true` turns it off on a server.
+Run once when a server starts (Render instances sleep, so an hourly schedule alone can miss renewals for days), then
+hourly at :15 UTC (`node-cron`, `'15 * * * *'`), on every server, and on demand with `POST /api/platform/billing/run`.
+One run at a time per process: a call while one is running returns at once with `alreadyRunning: true` (the route
+answers `409 BILLING_JOB_RUNNING`). Never throws; one subscription's failure is logged and the next one carries on;
+returns a summary (`due`, `renewed`, `trialsEnded`, `cancelled`, `invoiced`, `skipped`, `busy`, `failed`, `dunning`).
+`BILLING_JOB_DISABLED=true` turns it off on a server (start-up, hourly and the route).
 
-1. **Due subscriptions**: live, `nextBillingAt <= now`. For each, under the lock:
-   - Period over (`currentPeriodEnd <= today`):
-     - `cancelAtPeriodEnd` → `cancelled`, `nextBillingAt: null`; audit `subscription.cancel`; done.
-     - company not `active` → skipped (never opened; billed on reactivation without backfill).
-     - apply `pendingChange` (fresh snapshot from the current plan; dropped with an audit entry if that plan is
-       now inactive or no longer offers the cycle);
-     - advance to `nextPeriod(...)` (`trialing` → `active`), `nextBillingAt` = now; audit `subscription.renew`.
-   - A `rebillInvoiceId` left by a crashed plan change → void that invoice if still unpaid, clear it.
-   - Current period not invoiced yet (`nextBillingAt <= now`, not trialing, company `active`) →
-     `issueInvoice(...)`, then `nextBillingAt = currentPeriodEnd`.
-2. **Overdue check** (§4.5) for every subscription that has an open invoice past due, is `past_due`, or has
-   `suspendedForNonPayment`.
+1. **Due subscriptions**: `trialing | active | past_due` with `nextBillingAt <= now`. For each, under the lock
+   (`billingSubscriptions.syncSubscription`):
+   - Period over and `cancelAtPeriodEnd` → `cancelled`, `nextBillingAt: null`; audit `subscription.ended`; done.
+     This happens whatever the company's status (§2.1).
+   - Company not `active` → skipped (its database is never opened; billed on reactivation, never backfilled).
+   - A `rebillInvoiceId` left by a crashed plan change → void that invoice if still unpaid and issue its
+     replacement for the same period.
+   - Period over → renew, **invoice first**:
+     1. apply `pendingChange` (fresh snapshot from the plan's current prices; dropped with an audit entry if that
+        plan is now inactive or no longer offers the cycle);
+     2. `nextPeriod(...)`; if an earlier run already issued an invoice beyond the current period and failed before
+        advancing, that invoice's period is kept (so a retry the next day can't restart "today" a second time);
+     3. issue that period's invoice (`reason`: `trial_end` for a trial, else `renewal`). If this fails, nothing has
+        moved and the next run tries again;
+     4. advance with a conditional update on `{ _id, status, nextBillingAt }`: the new period, `nextBillingAt` = its
+        end, pending change cleared, `trialing` → `active`. Audit `subscription.renew`, or `subscription.trialEnded`
+        for a trial (with the invoice number).
+   - Otherwise, the running period's invoice if it is still to be issued (`nextBillingAt <= now`, not trialing —
+     e.g. the first invoice failed at start) → `issueInvoice(...)`, then `nextBillingAt = currentPeriodEnd`.
+2. **Standing** (§4.5) — `refreshStanding(subscription, { allowSuspend: true })` for every subscription that has an
+   open invoice past due, is `past_due`, or has `suspendedForNonPayment`.
 
 ### 4.4 Change plan / update / cancel (staff)
 
@@ -218,18 +233,21 @@ Never throws; one subscription's failure is logged and the next one carries on; 
 - **Cancel now**: `status: 'cancelled'`, `cancelledAt`, `cancelReason`, `nextBillingAt: null`, pending change
   cleared; optionally voids the current period's invoice if nothing is paid on it. The company isn't suspended.
 
-### 4.5 Overdue, auto-suspend, reactivation (`refreshDunning(subscription, now)`)
+### 4.5 Overdue, auto-suspend, reactivation (`refreshStanding(subscription, { now, allowSuspend })`)
 
-Run by the job and after every payment, reversal or void:
+Run by the job (`allowSuspend: true`) and after every payment, reversal or void (`allowSuspend: false`: these can
+reactivate but never suspend; the next job run does that):
 
 - Live subscription with an open invoice where today > `dueDate` → `past_due`; with none → back to `active`.
-- If `autoSuspend` (default **false**) and some open invoice has today > `dueDate + graceDays` and the company is
-  `active` and the subscription is live: `Tenant.findOneAndUpdate({ _id, status: 'active' }, { status: 'suspended' })`,
-  then `suspendedForNonPayment: true`; invalidate the tenant cache; audit `tenant.suspend` with actor
-  `{ email: 'system:billing' }`; email `notifyEmail` if set.
-- When nothing is past grace any more and `suspendedForNonPayment` is set: reactivate **only** through
-  `Tenant.findOneAndUpdate({ key, status: 'suspended' }, { status: 'active' })`, clear the flag, audit
-  `tenant.reactivate` (system:billing). This works even if auto-suspend was turned off meanwhile.
+- If `allowSuspend`, `autoSuspend` (default **false**), some open invoice has today > `dueDate + graceDays`, the
+  subscription is live and the company is `active`: `tenantAdmin.setTenantStatus({ to: 'suspended', actor:
+  system:billing, reason: 'Billing: unpaid invoice(s) more than N days past due: LF-…, LF-…' })` — the normal
+  suspend, audited `tenant.suspend`, cache invalidated — then `suspendedForNonPayment: true` (set after, because
+  `setTenantStatus` clears it); email `notifyEmail` if set. A company that isn't `active` (suspended by hand,
+  archived) is never touched.
+- When nothing is past grace any more and `suspendedForNonPayment` is set: if the company is `suspended`,
+  `setTenantStatus({ to: 'active', actor: system:billing })` (audited `tenant.reactivate`; clears the flag);
+  otherwise just clear the flag. This works even if auto-suspend was turned off meanwhile.
 - Every staff status change (`setTenantStatus`: suspend / reactivate / archive) clears `suspendedForNonPayment`, so
   a company that staff suspended — or touched after billing suspended it — is never reactivated by billing.
 
@@ -370,7 +388,8 @@ document doesn't exist yet.
 `PlatformAuditLog.TARGET_TYPES` gains `SubscriptionPlan`, `Subscription`, `SubscriptionInvoice`, `SignupRequest`,
 `BillingSettings` (payments are entries on their invoice). Every billing entry sets `tenantKey` when it concerns a
 company, so a company's history includes its billing. Actions: `plan.create|update|activate|deactivate`,
-`subscription.start|update|changePlan|schedulePlanChange|clearPendingChange|dropPendingChange|cancel|scheduleCancel|undoCancel|renew|status`,
+`subscription.start|update|changePlan|schedulePlanChange|clearPendingChange|dropPendingChange|cancel|scheduleCancel|undoCancel|renew|trialEnded|ended|status`
+(`renew`, `trialEnded` and `ended` — a scheduled cancellation taking effect — are the job's),
 `invoice.issue|void`, `payment.record|reverse`, `billingSettings.update`, `signup.approve|reject`,
 `tenant.suspend|reactivate` (by billing, actor `system:billing`).
 
@@ -395,6 +414,7 @@ Platform Owner gets them all automatically. Client Support's defaults are unchan
 | Method | Endpoint | Permission |
 |---|---|---|
 | GET | `/billing/summary` (§4.7) | `billing.view` |
+| POST | `/billing/run` — run the billing job now (§4.3; `{ summary }`, `409 BILLING_JOB_RUNNING` while one runs on that server) | `billing.manage_subscriptions` |
 | GET | `/billing/plans` (each with `subscriberCount`: trialing, active or past-due companies on it) | `billing.view` |
 | POST, PATCH | `/billing/plans`, `/billing/plans/:key` | `billing.manage_plans` |
 | POST | `/billing/plans/:key/activate`, `/deactivate` | `billing.manage_plans` |
@@ -458,7 +478,7 @@ The invoice email goes through `utils/email.js#sendMail` (Resend, or `EMAIL_DEV_
 | Variable | Meaning | Default |
 |---|---|---|
 | `SIGNUP_API_KEY` | Shared secret for the website's server-to-server calls; unset = public sign-up routes 404 | (unset) |
-| `BILLING_JOB_DISABLED` | `true` stops the hourly billing job on this server | false |
+| `BILLING_JOB_DISABLED` | `true` stops the billing job on this server (start-up, hourly and `POST /billing/run`) | false |
 
 Everything else (seller details, VAT, terms, prefix, emails, auto-suspend) is a billing setting edited in the
 console and audited. After deploying, run `npm run platform:seed` once so the new collections' indexes — above all
@@ -490,11 +510,11 @@ All new code in `server/src/platform/billing/`.
 | `billingPlans.service.js` | **new.** `listPlans` (+ `subscriberCount`), `getPlan`, `createPlan`, `updatePlan`, `setPlanActive`, `listPublicPlans`, `findSubscribablePlan(key, cycle)` (active and offering the cycle; `billingSubscriptions.usablePlan` is the same function). |
 | `billingInvoices.service.js` | **new.** `countActiveDrivers`, `allocateInvoiceNo`, `issueInvoice`, `voidInvoice`, `emailInvoice`, `invoicePdf`, `currentPeriodInvoice`. |
 | `billingPayments.service.js` | **new.** `recordPayment`, `reversePayment`. |
-| `billingDunning.js` | **new.** `refreshDunning(subscription, now)` (§4.5), `isOverdue`, `isPastGrace`, `BILLING_ACTOR` (`system:billing`). |
+| `billingDunning.js` | **new.** `refreshStanding(subscription, now)` (§4.5), `isOverdue`, `isPastGrace`, `BILLING_ACTOR` (`system:billing`). |
 | `billingSubscriptions.service.js` | **new.** Lock helpers, `startSubscription`, `updateSubscription`, `changePlan`, `clearPendingChange`, `cancelSubscription`, `undoCancel`, `syncSubscription` (the job's per-subscription step). |
 | `billingInvoicePdf.js` | **new.** §9. |
 | `billingEmails.js` | **new.** Invoice email (PDF attached), auto-suspend notice to `notifyEmail`. |
-| `billingJobs.js` | **new.** `runBillingCycle(now)` (§4.3). |
+| `billingJob.js` | **new.** `runBillingCycle(now)` (§4.3). |
 | `models/TenantSubscription.js` | `lock`, `rebillInvoiceId`. |
 | `models/SubscriptionInvoice.js` | `reason`, `supersedes`, `footer`; payment `reversedAt`, `reversedBy`, `reverseReason`. |
 | `billingMath.js` | `formatDay`, `formatAmount`. |
@@ -550,6 +570,18 @@ All new code in `server/src/platform/billing/`.
 | `server/src/platform/routes/billing.routes.js` | Real `/summary`; `POST /subscriptions/:tenantKey/issue-invoice`; `applyPlanAccess` with its extra permissions; the new invoice filters. |
 | `server/test/billingOperations.test.js`, `helpers/pdfText.js` | **new.** Stubbed / skipped driver count; plan access (applied, off, refused writes nothing); manual issue (existing, after void, after a failed start, refusals); summary; invoice filters. `billingAccess.test.js` covers the new routes and permissions. |
 | `README.md` | API rows. |
+
+### Step 6 — The scheduled billing job ✅
+
+| File | Change |
+|---|---|
+| `server/src/platform/billing/billingJob.js` | Renamed from `billingJobs.js`. `runBillingCycle({ now })` (a bare `Date` still works): one run at a time per process (`alreadyRunning`), `isBillingCycleRunning()`, summary gains `trialsEnded`, `startedAt`, `finishedAt`; standing check with `allowSuspend: true` (§4.3). |
+| `server/src/platform/billing/billingSubscriptions.service.js` | `syncSubscription` renews invoice first, then advances with a conditional update on `{ _id, status, nextBillingAt }`; keeps the period of an invoice a crashed run left; finishes an interrupted plan change before renewing; audits `subscription.renew` / `trialEnded` / `ended`; returns the invoices it created. |
+| `server/src/platform/billing/billingDunning.js` | `refreshDunning` → `refreshStanding(sub, { now, settings, allowSuspend })`; suspends and reactivates through `tenantAdmin.setTenantStatus` (actor `system:billing`, reason listing the invoices) (§4.5). |
+| `server/src/platform/routes/billing.routes.js` | `POST /billing/run`. |
+| `server/server.js` | One run at start-up before the hourly schedule. |
+| `server/test/billingJob.test.js` | **new.** Month-end renewal; invoice first (nothing moves when issuing fails); a crash after issuing, retried the next day; trial end; cancel at period end; pending change at current prices; two runs → one invoice; one run per process; never throws; suspended company skipped; auto-suspend through `setTenantStatus` after the grace days and reactivation on payment; payments never suspend; a company suspended by hand is never touched. `billingCycle.test.js` and `billingAccess.test.js` updated (`POST /billing/run`, `409 BILLING_JOB_RUNNING`). |
+| `README.md` | Job timing, auto-suspend, API row. |
 
 ### Explicitly not touched
 

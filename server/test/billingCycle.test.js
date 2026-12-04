@@ -7,7 +7,7 @@ const fx = require('./helpers/billingFixture');
 const { test, describe, beforeEach, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { runBillingCycle } = require('../src/platform/billing/billingJobs');
+const { runBillingCycle } = require('../src/platform/billing/billingJob');
 const subs = require('../src/platform/billing/billingSubscriptions.service');
 const { issueInvoice } = require('../src/platform/billing/billingInvoices.service');
 
@@ -187,8 +187,11 @@ describe('concurrency and recovery', () => {
     await start();
     addTenant('beta', { drivers: 2 });
     await start({ tenantKey: 'beta' });
-    const results = await Promise.all([run('2027-01-04T00:15:00Z'), run('2027-01-04T00:15:00Z')]);
-    const invoiced = results.flatMap((r) => r.invoiced).sort();
+    // One process runs the job once at a time, so the second server is its per-subscription step, side by side.
+    const now = at('2027-01-04T00:15:00Z');
+    const ids = [subOf('acme')._id, subOf('beta')._id];
+    const [job, ...other] = await Promise.all([runBillingCycle({ now }), ...ids.map((id) => subs.syncSubscription(id, now))]);
+    const invoiced = [...job.invoiced, ...other.flatMap((r) => (r.invoices || []).map((i) => i.invoiceNo))].sort();
     assert.deepEqual(invoiced, ['LF-2027-00001', 'LF-2027-00002']);
     assert.deepEqual(periods('acme'), ['04 Dec 2026 – 03 Jan 2027', '04 Jan 2027 – 03 Feb 2027']);
     assert.equal(platform.PlatformCounter.docs.find((c) => c._id === 'invoice:LF:2027').seq, 2, 'no number wasted');
@@ -227,7 +230,8 @@ describe('concurrency and recovery', () => {
     const failed = await run('2027-01-04T00:15:00Z');
     assert.deepEqual(failed.failed, ['acme']);
     assert.equal(subOf('acme').lock, null, 'lock released after the failure');
-    assert.equal(iso(subOf('acme').currentPeriodStart), '2027-01-04');
+    assert.deepEqual([iso(subOf('acme').currentPeriodStart), iso(subOf('acme').nextBillingAt)], ['2026-12-04', '2027-01-04'],
+      'invoice first: no invoice, so the subscription has not moved');
 
     companyDb('acme').Driver.countDocuments = realCount;
     const ok = await run('2027-01-04T01:15:00Z');

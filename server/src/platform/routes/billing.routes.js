@@ -10,8 +10,10 @@ const subscriptions = require('../billing/billingSubscriptions.service');
 const invoices = require('../billing/billingInvoices.service');
 const payments = require('../billing/billingPayments.service');
 const settings = require('../billing/billingSettings.service');
+const billingJob = require('../billing/billingJob');
 const { assertKnownFields } = require('../billing/schemaCheck');
 const { requirePlatformPermission } = require('../middleware/protectPlatform');
+const { conflict } = require('../errors');
 const { MODULES, CORE_MODULES } = require('../../config/permissions');
 
 const router = express.Router();
@@ -49,6 +51,19 @@ const send = (res, result, status = 200) => {
 // GET /billing/summary — subscriptions by status, MRR, outstanding and
 // overdue balances by currency, sign-ups waiting (subscriptions.billingSummary)
 router.get('/summary', canView, async (req, res) => send(res, await subscriptions.billingSummary()));
+
+// ── Billing job ──
+
+// POST /billing/run — run the billing job now ({ summary }); 409 while a run
+// is already in progress on this server. BILLING_JOB_DISABLED=true still
+// applies (summary.disabled).
+router.post('/run', canManageSubscriptions, async (req, res) => {
+  const summary = await billingJob.runBillingCycle({ now: new Date() });
+  if (summary.alreadyRunning) {
+    throw conflict('BILLING_JOB_RUNNING', 'The billing job is already running on this server; try again in a moment.');
+  }
+  send(res, { summary });
+});
 
 // ── Plans ──
 

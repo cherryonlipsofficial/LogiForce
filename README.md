@@ -90,8 +90,8 @@ LogiForce bills companies on subscription plans (full design: [`docs/SUBSCRIPTIO
 
 - **Plans** (console → *Plans*): base price per cycle (monthly / quarterly / yearly; a cycle without a price isn't offered), a price per active driver above an included number, user limit, modules, trial days, and whether the website lists it. A plan change only affects new subscriptions and plan changes: a subscription keeps the prices it started on.
 - **Subscriptions** (company page → *Subscription*): start one (with or without a trial), change plan at the renewal or now, cancel at the period end or now, undo. Periods are whole UTC days anchored to the start day (clamped to the month's end); a period missed while billing couldn't run is never back-billed.
-- **Invoices**: issued on the first day of each period by the billing job (hourly at :15 UTC on every server; each subscription is worked under its own lock, and one invoice per period is guaranteed by a unique index). Each one is a UAE tax invoice snapshot (seller and buyer TRN, lines, discount, VAT, total, amount in words, bank details) numbered `<prefix>-<year>-<seq>`, emailed as a PDF to the company's billing contact when *Email invoices* is on. Payments are recorded by hand (bank transfer, cheque, cash, card) and can be reversed with a reason; an invoice with nothing paid on it can be voided.
-- **Overdue**: an unpaid invoice past its due date makes the subscription *past due*. *Suspend companies automatically* is **off** by default; when on, a company more than `graceDays` past due is suspended and reactivated once paid — unless staff changed its status meanwhile.
+- **Invoices**: issued on the first day of each period by the billing job (once when a server starts — Render instances sleep — then hourly at :15 UTC on every server, or on demand with `POST /api/platform/billing/run`; one run at a time per server, each subscription worked under its own lock, the period's invoice issued before the subscription moves on, and one invoice per period guaranteed by a unique index). Each one is a UAE tax invoice snapshot (seller and buyer TRN, lines, discount, VAT, total, amount in words, bank details) numbered `<prefix>-<year>-<seq>`, emailed as a PDF to the company's billing contact when *Email invoices* is on. Payments are recorded by hand (bank transfer, cheque, cash, card) and can be reversed with a reason; an invoice with nothing paid on it can be voided.
+- **Overdue**: an unpaid invoice past its due date makes the subscription *past due*. *Suspend companies automatically* is **off** by default; when on, the billing job suspends a company more than `graceDays` past due (the normal suspend, by `system:billing`, with the invoices in the reason) and a payment reactivates it — only if billing did the suspending and staff haven't changed its status since; a company suspended by hand is never touched.
 - **Website sign-ups**: the marketing site's server calls `/api/platform/public/*` with `X-Signup-Key` (`SIGNUP_API_KEY`). Requests wait under *Sign-ups*; approving sets the company up and starts its subscription in one resumable step.
 - **Companies** see a read-only *Subscription* section under Settings (users with `settings.manage`), with their invoices as PDFs, only when they have a subscription.
 
@@ -237,6 +237,7 @@ Every route below the auth routes needs a platform token and the permission show
 | GET | /audit-logs, /audit-logs/actions | Paged; filters `action`, `targetType`, `targetKey`, `tenantKey`, `actor`, `from`, `to` | `platform.audit.view` |
 | GET | /meta | Modules and the company permission catalogue | `platform.tenants.view` or `platform.role_templates.view` |
 | GET | /billing/summary | Subscriptions by status; MRR, outstanding and overdue balances by currency; sign-ups waiting | `platform.billing.view` |
+| POST | /billing/run | Run the billing job now; `{ summary }`, `409 BILLING_JOB_RUNNING` while a run is in progress on that server | `platform.billing.manage_subscriptions` |
 | GET | /billing/plans | Every plan with its `subscriberCount`, and the modules a plan can include | `platform.billing.view` |
 | POST, PATCH | /billing/plans, /billing/plans/:key | Create / edit a plan | `platform.billing.manage_plans` |
 | POST | /billing/plans/:key/activate, /deactivate | | `platform.billing.manage_plans` |
@@ -379,7 +380,7 @@ Tenant keys: a lowercase letter, then 2–30 lowercase letters, digits or hyphen
 | RESEND_API_KEY / EMAIL_FROM | Transactional email (sign-in codes, invites, reset links) | (required unless `EMAIL_DEV_LOG=true`) |
 | EMAIL_DEV_LOG | Log emails to the console instead of sending — local dev only | false |
 | SIGNUP_API_KEY | Shared secret the website's server sends in `X-Signup-Key`; unset = the public sign-up routes answer 404 | (unset) |
-| BILLING_JOB_DISABLED | `true` stops the hourly billing job on this server | false |
+| BILLING_JOB_DISABLED | `true` stops the billing job on this server (start-up, hourly and `POST /billing/run`) | false |
 | VITE_API_URL | API base URL (client build) | https://logiforce.onrender.com/api |
 | VITE_APP_DOMAIN | Same as `APP_DOMAIN`, for the client build | (required in production) |
 | VITE_DEV_TENANT | Company key the client sends on localhost or any host outside `VITE_APP_DOMAIN` | (none) |

@@ -16,7 +16,7 @@ const logger = require('../../utils/logger');
 const platformModels = require('../models');
 const { PAYMENT_METHODS, isMoney } = require('../models/billingShared');
 const { round2, addDays } = require('./billingMath');
-const { BILLING_ACTOR, refreshDunning } = require('./billingDunning');
+const { BILLING_ACTOR, refreshStanding } = require('./billingDunning');
 const { findInvoiceOr404 } = require('./billingInvoices.service');
 const { badRequest, conflict, notFound } = require('../errors');
 
@@ -27,7 +27,7 @@ const text = (value, max) => (typeof value === 'string' ? value.trim().slice(0, 
 
 const refreshAfter = async (invoice, now) => {
   try {
-    await refreshDunning(invoice.subscriptionId, { now });
+    await refreshStanding(invoice.subscriptionId, { now });
   } catch (err) {
     // The payment is saved; the next billing job run repeats the check.
     logger.error(`[Billing] Overdue check after a payment on ${invoice.invoiceNo} failed: ${err?.message}`);
