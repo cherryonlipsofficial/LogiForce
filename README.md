@@ -236,7 +236,8 @@ Every route below the auth routes needs a platform token and the permission show
 | POST, PATCH, DELETE | /roles[/:key] | Create, edit, delete a platform role | `platform.roles.manage` |
 | GET | /audit-logs, /audit-logs/actions | Paged; filters `action`, `targetType`, `targetKey`, `tenantKey`, `actor`, `from`, `to` | `platform.audit.view` |
 | GET | /meta | Modules and the company permission catalogue | `platform.tenants.view` or `platform.role_templates.view` |
-| GET | /billing/plans | Every plan, and the modules a plan can include | `platform.billing.view` |
+| GET | /billing/summary | Headline figures (placeholders for now: every figure `null`) | `platform.billing.view` |
+| GET | /billing/plans | Every plan with its `subscriberCount`, and the modules a plan can include | `platform.billing.view` |
 | POST, PATCH | /billing/plans, /billing/plans/:key | Create / edit a plan | `platform.billing.manage_plans` |
 | POST | /billing/plans/:key/activate, /deactivate | | `platform.billing.manage_plans` |
 | GET | /billing/subscriptions, /billing/subscriptions/:tenantKey | List (`?status=&search=`); one with its invoices and balance | `platform.billing.view` |

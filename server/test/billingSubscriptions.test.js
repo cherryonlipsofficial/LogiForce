@@ -114,6 +114,41 @@ describe('plans', () => {
     const { plans: list } = await plans.listPublicPlans();
     assert.deepEqual(list.map((p) => p.key), ['growth']);
     assert.deepEqual(list[0].prices, { monthly: 500, quarterly: 1350, yearly: 5000 });
+    for (const internal of ['_id', 'isActive', 'isPublic', 'sortOrder', 'limits', 'createdAt', 'updatedAt']) {
+      assert.equal(internal in list[0], false, `${internal} is not shown to the website`);
+    }
+  });
+
+  test('a plan can be retired (isActive false) through update, never deleted', async () => {
+    const { plan, changed } = await plans.updatePlan({ key: 'pro', body: { isActive: false }, actor: STAFF });
+    assert.deepEqual([plan.isActive, changed], [false, ['isActive']]);
+    assert.equal(audits('plan.update').length, 1);
+    assert.equal(platform.SubscriptionPlan.docs.length, 2, 'still stored');
+    assert.equal(typeof plans.deletePlan, 'undefined');
+  });
+
+  test('listPlans counts the companies on each plan now; cancelled ones don\'t count', async () => {
+    addTenant('beta');
+    addTenant('gamma');
+    await start();
+    await start({ tenantKey: 'beta', trialDays: 14 });
+    await start({ tenantKey: 'gamma', planKey: 'pro' });
+    await subs.cancelSubscription({ tenantKey: 'gamma', when: 'now', actor: STAFF, now: NOW });
+    const { plans: list } = await plans.listPlans();
+    assert.deepEqual(Object.fromEntries(list.map((p) => [p.key, p.subscriberCount])), { growth: 2, pro: 0 });
+    subOf('acme').status = 'past_due';
+    const again = await plans.listPlans();
+    assert.equal(again.plans.find((p) => p.key === 'growth').subscriberCount, 2, 'past due still counts');
+  });
+
+  test('findSubscribablePlan: active and offering the cycle', async () => {
+    assert.equal((await plans.findSubscribablePlan('Growth', 'yearly')).key, 'growth');
+    await rejectsWith(plans.findSubscribablePlan('pro', 'quarterly'), 'PLAN_CYCLE_NOT_OFFERED');
+    await rejectsWith(plans.findSubscribablePlan('pro', 'weekly'), 'VALIDATION_ERROR');
+    await rejectsWith(plans.findSubscribablePlan('nope', 'monthly'), 'NOT_FOUND');
+    await plans.updatePlan({ key: 'pro', body: { isActive: false }, actor: STAFF });
+    await rejectsWith(plans.findSubscribablePlan('pro', 'monthly'), 'PLAN_INACTIVE');
+    assert.equal(subs.usablePlan, plans.findSubscribablePlan, 'one rule for staff, sign-ups and plan changes');
   });
 });
 

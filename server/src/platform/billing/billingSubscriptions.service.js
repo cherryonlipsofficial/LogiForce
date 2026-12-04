@@ -20,10 +20,10 @@ const logger = require('../../utils/logger');
 const platformModels = require('../models');
 const { LIVE_SUBSCRIPTION_STATUSES, SUBSCRIPTION_STATUSES } = require('../models/billingShared');
 const {
-  BILLING_CYCLES, round2, startOfUtcDay, addDays, periodEndFor, periodLabel, nextPeriod, pricingSnapshot,
+  round2, startOfUtcDay, addDays, periodEndFor, periodLabel, nextPeriod, pricingSnapshot,
 } = require('./billingMath');
 const { getBillingSettings, assertCanIssue } = require('./billingSettings.service');
-const { findPlanOr404 } = require('./billingPlans.service');
+const { findSubscribablePlan } = require('./billingPlans.service');
 const { BILLING_ACTOR, refreshDunning, isOverdue } = require('./billingDunning');
 const {
   issueInvoice, voidInvoice, currentPeriodInvoice, invoiceReasonFor,
@@ -115,16 +115,8 @@ const activeTenantOr409 = async (key) => {
   return tenant;
 };
 
-/** The plan, active and offering `cycle`. */
-const usablePlan = async (planKey, cycle) => {
-  if (!BILLING_CYCLES.includes(cycle)) throw badRequest(`billingCycle must be one of ${BILLING_CYCLES.join(', ')}`);
-  const plan = await findPlanOr404(planKey);
-  if (!plan.isActive) throw conflict('PLAN_INACTIVE', `Plan "${plan.key}" is inactive.`);
-  if (plan.prices?.[cycle] === null || plan.prices?.[cycle] === undefined) {
-    throw conflict('PLAN_CYCLE_NOT_OFFERED', `Plan "${plan.key}" is not offered ${cycle}.`);
-  }
-  return plan;
-};
+/** The plan, active and offering `cycle` (billingPlans.service#findSubscribablePlan). */
+const usablePlan = findSubscribablePlan;
 
 const billingContactFor = (tenant, input) => {
   if (input !== undefined && (input === null || typeof input !== 'object' || Array.isArray(input))) {

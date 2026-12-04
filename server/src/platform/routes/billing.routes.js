@@ -34,9 +34,24 @@ const send = (res, result, status = 200) => {
   res.status(status).json({ success: true, ...body });
 };
 
+// ── Summary ──
+
+// GET /billing/summary — headline figures for the console. Placeholders for
+// now: every figure is null until it is worked out from subscriptions and invoices.
+router.get('/summary', canView, async (req, res) => send(res, {
+  summary: {
+    placeholder: true,
+    subscriptions: { trialing: null, active: null, past_due: null },
+    monthlyRecurring: null,
+    outstanding: null,
+    overdueInvoices: null,
+  },
+}));
+
 // ── Plans ──
 
-// GET /billing/plans — every plan, inactive ones included, and the modules a plan can switch on
+// GET /billing/plans — every plan, inactive ones included, each with its
+// subscriberCount, and the modules a plan can switch on
 router.get('/plans', canView, async (req, res) => send(res, {
   ...(await plans.listPlans()), modules: MODULES, coreModules: CORE_MODULES,
 }));

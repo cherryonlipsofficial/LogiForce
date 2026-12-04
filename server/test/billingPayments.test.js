@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 
 const { recordPayment, reversePayment } = require('../src/platform/billing/billingPayments.service');
 const { voidInvoice } = require('../src/platform/billing/billingInvoices.service');
+const { nextInvoiceNumber } = require('../src/platform/billing/billingSettings.service');
 const { runBillingCycle } = require('../src/platform/billing/billingJobs');
 const subs = require('../src/platform/billing/billingSubscriptions.service');
 const { setTenantStatus } = require('../src/platform/services/tenantAdmin.service');
@@ -122,6 +123,23 @@ describe('numbering', () => {
     await runBillingCycle(at('2027-01-04T00:15:00Z'));
     assert.deepEqual(platform.SubscriptionInvoice.docs.slice(3).map((i) => i.invoiceNo).sort(),
       ['LFX-2027-00001', 'LFX-2027-00002', 'LFX-2027-00003']);
+  });
+
+  test('nextInvoiceNumber: one counter per prefix and year, each year starts at 1', async () => {
+    assert.equal(await nextInvoiceNumber('LF', 2026), 'LF-2026-00001');
+    assert.equal(await nextInvoiceNumber('LF', 2026), 'LF-2026-00002');
+    assert.equal(await nextInvoiceNumber('LF', 2027), 'LF-2027-00001');
+    assert.equal(await nextInvoiceNumber('LF', 2026), 'LF-2026-00003');
+    assert.equal(await nextInvoiceNumber('ABC', 2026), 'ABC-2026-00001');
+    const counters = Object.fromEntries(platform.PlatformCounter.docs.map((c) => [c._id, c.seq]));
+    assert.deepEqual(counters, { 'invoice:LF:2026': 3, 'invoice:LF:2027': 1, 'invoice:ABC:2026': 1 });
+  });
+
+  test('nextInvoiceNumber: a bad prefix or year is refused before the counter moves', async () => {
+    await assert.rejects(nextInvoiceNumber('lf', 2026), RangeError);
+    await assert.rejects(nextInvoiceNumber('LF', 26), RangeError);
+    await assert.rejects(nextInvoiceNumber('LF', '2026'), RangeError);
+    assert.equal(platform.PlatformCounter.docs.length, 0);
   });
 
   test('a zero total (100% discount) is issued paid and never falls overdue', async () => {
