@@ -56,8 +56,11 @@ const signupRequestSchema = new Schema(
     },
 
     // The form staff approved with (key, modules, plan, cycle, trial days, ...).
+    // startedAt is the running attempt's lock; firstStartedAt the first attempt
+    // (a company created after it with the request's key and admin is ours).
     approval: {
       startedAt: { type: Date, default: null },
+      firstStartedAt: { type: Date, default: null },
       form: { type: Schema.Types.Mixed, default: null },
     },
     approvalError: {

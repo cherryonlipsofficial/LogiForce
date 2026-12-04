@@ -2,14 +2,18 @@
  * Subscription invoices: issue, void, email.
  *
  *   issueInvoice       the current period's invoice of a subscription (idempotent)
- *   voidInvoice        POST /api/platform/billing/invoices/:id/void      (step 3)
- *   emailInvoice       POST /api/platform/billing/invoices/:id/email     (step 3)
- *   invoicePdf         GET  /api/platform/billing/invoices/:id/pdf       (step 3)
+ *   voidInvoice        POST /api/platform/billing/invoices/:id/void
+ *   emailInvoice       POST /api/platform/billing/invoices/:id/email
+ *   invoicePdf         GET  /api/platform/billing/invoices/:id/pdf
+ *   listInvoices       GET  /api/platform/billing/invoices
+ *   getInvoice         GET  /api/platform/billing/invoices/:id
+ *   companyInvoicePdf  GET  /api/billing/invoices/:id/pdf  (the company's own only)
  *
  * An invoice is a snapshot: seller, bill-to, plan, lines and totals are copied
  * in at issue and never change. One live invoice per subscription period
  * (unique periodKey, unset when voided). See docs/SUBSCRIPTION_BILLING.md §4.2.
  */
+const mongoose = require('mongoose');
 const logger = require('../../utils/logger');
 const connectionManager = require('../../config/connectionManager');
 const { getModelForConnection } = require('../../config/modelRegistry');
@@ -20,7 +24,8 @@ const {
   startOfUtcDay, addDays, periodLabel, periodKeyFor, computeInvoice, formatInvoiceNo,
 } = require('./billingMath');
 const { getBillingSettings, assertCanIssue } = require('./billingSettings.service');
-const { BILLING_ACTOR, refreshDunning } = require('./billingDunning');
+const { BILLING_ACTOR, refreshDunning, isOverdue } = require('./billingDunning');
+const { INVOICE_STATUSES } = require('../models/billingShared');
 const { renderInvoicePdf } = require('./billingInvoicePdf');
 const billingEmails = require('./billingEmails');
 const { checkDoc, toPlain } = require('./schemaCheck');
@@ -72,7 +77,7 @@ const billToFor = (tenant, sub) => {
 
 const findInvoiceOr404 = async (id) => {
   const { SubscriptionInvoice } = platformModels.getPlatformModels();
-  const invoice = await SubscriptionInvoice.findById(id).lean();
+  const invoice = mongoose.isValidObjectId(id) ? await SubscriptionInvoice.findById(id).lean() : null;
   if (!invoice) throw notFound('No such invoice');
   return invoice;
 };
@@ -269,6 +274,51 @@ const currentPeriodInvoice = async (sub) => {
   return SubscriptionInvoice.findOne({ periodKey: periodKeyFor(sub._id, sub.currentPeriodStart) }).lean();
 };
 
+// ── Reads ──
+
+const PAGE_SIZE = 50;
+
+/**
+ * Invoices, newest first, 50 a page.
+ * @param {{ tenantKey?, status?: 'open'|'paid'|'void', overdue?: boolean|'true', page?, now? }} args
+ */
+const listInvoices = async ({ tenantKey, status, overdue, page, now = new Date() } = {}) => {
+  const { SubscriptionInvoice } = platformModels.getPlatformModels();
+  const filter = {};
+  if (typeof tenantKey === 'string' && tenantKey.trim()) filter.tenantKey = tenantKey.trim().toLowerCase();
+  if (status !== undefined && status !== '') {
+    if (!INVOICE_STATUSES.includes(status)) throw badRequest(`status must be one of ${INVOICE_STATUSES.join(', ')}`);
+    filter.status = status;
+  }
+  if (overdue === true || overdue === 'true') {
+    if (filter.status && filter.status !== 'open') return { invoices: [], page: 1, pageSize: PAGE_SIZE, total: 0 };
+    filter.status = 'open';
+    filter.dueDate = { $lt: startOfUtcDay(now) }; // isOverdue: today is after the due date
+  }
+  const pageNo = Number.isInteger(Number(page)) && Number(page) >= 1 ? Number(page) : 1;
+  const [total, invoices] = await Promise.all([
+    SubscriptionInvoice.countDocuments(filter),
+    SubscriptionInvoice.find(filter).sort({ issueDate: -1, invoiceNo: -1 })
+      .skip((pageNo - 1) * PAGE_SIZE).limit(PAGE_SIZE).lean(),
+  ]);
+  return {
+    invoices: invoices.map((i) => ({ ...i, overdue: isOverdue(i, now) })), page: pageNo, pageSize: PAGE_SIZE, total,
+  };
+};
+
+/** One invoice with everything on it, payments included (staff). */
+const getInvoice = async (id, { now = new Date() } = {}) => {
+  const invoice = await findInvoiceOr404(id);
+  return { invoice: { ...invoice, overdue: isOverdue(invoice, now) } };
+};
+
+/** The PDF of one of `tenantKey`'s own invoices; any other invoice is "not found". */
+const companyInvoicePdf = async (tenantKey, id) => {
+  const { invoice, pdf, filename } = await invoicePdf(id);
+  if (invoice.tenantKey !== String(tenantKey || '').trim().toLowerCase()) throw notFound('No such invoice');
+  return { pdf, filename };
+};
+
 module.exports = {
   countActiveDrivers,
   allocateInvoiceNo,
@@ -279,4 +329,7 @@ module.exports = {
   invoicePdf,
   currentPeriodInvoice,
   findInvoiceOr404,
+  listInvoices,
+  getInvoice,
+  companyInvoicePdf,
 };

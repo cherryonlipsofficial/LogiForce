@@ -1,7 +1,7 @@
 # Subscription billing — design and implementation plan
 
-Status: **steps 1–2 done** (maths, models, permissions; billing engine: services, job, PDF, email). Steps 3–4
-below are the plan.
+Status: **steps 1–3 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
+routes and wiring). Step 4 (console and company UI) below is the plan.
 
 LogiForce sells itself to companies (tenants) on subscription plans. Clients will pick a plan on the future
 website (Logiforce.com); platform staff approve them in the platform console, and the platform invoices each
@@ -19,7 +19,8 @@ A company with no subscription behaves exactly as today. Concretely:
   - an optional `attachments` argument to `utils/email.js#sendMail` (step 2; ignored when absent);
   - one extra `updateOne` in `tenantAdmin.setTenantStatus` that clears the subscription's
     `suspendedForNonPayment` flag on every staff status change (step 2, §4.5);
-  - router mounts and one cron line (step 3); a Settings panel and console pages (step 4).
+  - router mounts, one rate limiter (`publicSignupLimiter`), one cron line and two `.env.example` entries
+    (step 3); a Settings panel and console pages (step 4).
 - The `Tenant` model is **not** changed.
 - The billing job only ever looks at `tenant_subscriptions` and `subscription_invoices`. With no subscriptions it
   does a couple of empty queries and stops. It opens a company database only to count drivers when it issues an
@@ -234,28 +235,40 @@ Run by the job and after every payment, reversal or void:
 
 ### 4.6 Website sign-up (step 3)
 
-Public, server-to-server, header `X-Signup-Key` (compared with `crypto.timingSafeEqual`), rate-limited, 404 when
-`SIGNUP_API_KEY` isn't set:
+Public, server-to-server, header `X-Signup-Key` (both sides hashed with SHA-256, then compared with
+`crypto.timingSafeEqual`), rate-limited (`publicSignupLimiter`, 300 per 15 min per IP), 404 when `SIGNUP_API_KEY`
+isn't set, 401 `SIGNUP_KEY_INVALID` for a missing or wrong key (a platform token doesn't replace it):
 
 - `GET  /api/platform/public/plans` — active, public plans with their offered cycles and prices.
-- `GET  /api/platform/public/key-availability?key=` — `{ available, reason }` (key rule, reserved, taken, or held
-  by a pending request).
+- `GET  /api/platform/public/key-availability?key=` — `{ key, available, reason, message }`; `reason` is
+  `invalid` (key rule), `reserved`, `taken`, `requested` (held by a pending or approving request) or `null`.
 - `POST /api/platform/public/signup-requests` —
-  `{ requestId, company: { name, desiredKey }, admin: { name, email }, contact: { phone? }, planKey, billingCycle, billingContact: { name?, email?, phone?, address?, trn? } }`.
-  `requestId` is unique: re-posting it returns the same request. Response `{ id, status: 'pending' }` only.
-  `notifyEmail` is told about a new request.
+  `{ requestId, company: { name, desiredKey? }, admin: { name, email }, contact: { phone? }, planKey, billingCycle, billingContact: { name?, email?, phone?, address?, trn? } }`.
+  `requestId` is unique: re-posting it returns the stored request (200) whatever else the body holds; a new one
+  is 201. Response `{ id, status }` only (`approving` shows as `pending`). The plan must be active, public and
+  offer the cycle (400); a `desiredKey` that isn't available is `409 KEY_UNAVAILABLE` with `reason`.
+  `notifyEmail` is told about a new request (a failed send is logged, never loses the request).
 
 Staff: list / view; **Reject** (`reason`); **Approve** with an editable form pre-filled from the request and the
 plan (key, name, modules from `plan.modules`, allowed roles, `maxUsers` from `plan.limits`, plan, cycle, trial days,
 discount, billing contact). Approve is resumable, like provisioning:
 
-1. Claim: `pending → approving` with a 5-minute lock (`approval.startedAt`), store the final form.
+0. The form is validated first (`validateProvisionInput`, plan / cycle usable, trial days, discount, and billing
+   configured when there is no trial): a bad form changes nothing.
+1. Claim: `pending → approving` with a 5-minute lock (`approval.startedAt`; `approval.firstStartedAt` keeps the
+   first attempt), store the final form. A live lock is `409 SIGNUP_APPROVAL_IN_PROGRESS`.
 2. Provision: `provisionTenant(...)` — unchanged existing code. Skipped on retry if `provisionedAt` is set, or if
-   the tenant with that key is `active`, has the request's admin email and was created after the approval started.
+   the tenant with that key is `active`, has the form's admin email (pre-filled from the request) and was created
+   after the first attempt started. Once provisioned, the key can't change (`409 SIGNUP_KEY_FIXED`).
 3. Start the subscription (§4.1) — a retry finds the existing live subscription for the key and goes on.
 4. `status: 'approved'`, `tenantKey`, `subscriptionId`, `decidedBy/At`; audit `signup.approve`.
 
-A failure releases the lock, stores `{ step, message }` in `approvalError`, keeps `pending`; Approve again resumes.
+A failure releases the lock, stores `{ step, message }` in `approvalError` (`provision`, `subscribe` or
+`finish`), keeps `pending`, audits `signup.approveFailed`; Approve again resumes. A client error (e.g.
+`409 TENANT_KEY_TAKEN`) is returned as is; anything else is `500 SIGNUP_APPROVAL_FAILED` with `{ step, retryable }`.
+Reject (`signup.reject`) is refused once the request is decided (`409 SIGNUP_DECIDED`) or a company was already set
+up for it (`409 SIGNUP_PROVISIONED`). `GET /signup-requests/:id` returns `{ request, form }`: the form of the last
+attempt, or the pre-filled one (roles: every non-retired role template).
 
 ## 5. Data model (platform DB only, via `platform/models/index.js`)
 
@@ -314,7 +327,7 @@ Indexes: `{ tenantKey, issueDate: -1 }`, `{ subscriptionId, 'period.start' }`, `
 
 `requestId` (unique), `status` (`pending` / `approving` / `approved` / `rejected`), `company { name, desiredKey }`,
 `admin { name, email }`, `contact { phone }`, `planKey`, `billingCycle`, `billingContact`, `source { ip, userAgent }`,
-`approval { startedAt, form }`, `approvalError { step, message, at }`, `provisionedAt`, `tenantKey`,
+`approval { startedAt, firstStartedAt, form }`, `approvalError { step, message, at }`, `provisionedAt`, `tenantKey`,
 `subscriptionId`, `decidedBy`, `decidedAt`, `rejectReason`, timestamps. Index `{ status, createdAt: -1 }`.
 
 ### 5.5 `BillingSettings` → `platform_billing_settings`
@@ -361,15 +374,15 @@ Platform Owner gets them all automatically. Client Support's defaults are unchan
 | GET | `/billing/plans` | `billing.view` |
 | POST, PATCH | `/billing/plans`, `/billing/plans/:key` | `billing.manage_plans` |
 | POST | `/billing/plans/:key/activate`, `/deactivate` | `billing.manage_plans` |
-| GET | `/billing/subscriptions?status=&search=` | `billing.view` |
-| GET | `/billing/subscriptions/:tenantKey` (with invoices) | `billing.view` |
+| GET | `/billing/subscriptions?status=&search=` (each with `tenant { key, name, status }`) | `billing.view` |
+| GET | `/billing/subscriptions/:tenantKey` (with `tenant`, `invoices`, `balance`) | `billing.view` |
 | POST | `/billing/subscriptions` `{ tenantKey, planKey, billingCycle, trialDays?, discountPercent?, billingContact?, notes? }` | `billing.manage_subscriptions` |
 | PATCH | `/billing/subscriptions/:tenantKey` `{ billingContact?, discountPercent?, notes? }` | `billing.manage_subscriptions` |
 | POST | `/billing/subscriptions/:tenantKey/change-plan` `{ planKey, billingCycle, when: 'renewal'\|'now' }` | `billing.manage_subscriptions` |
 | DELETE | `/billing/subscriptions/:tenantKey/pending-change` | `billing.manage_subscriptions` |
 | POST | `/billing/subscriptions/:tenantKey/cancel` `{ when: 'period_end'\|'now', reason?, voidCurrentInvoice? }` | `billing.manage_subscriptions` |
 | POST | `/billing/subscriptions/:tenantKey/undo-cancel` | `billing.manage_subscriptions` |
-| GET | `/billing/invoices?tenantKey=&status=&overdue=&page=` | `billing.view` |
+| GET | `/billing/invoices?tenantKey=&status=&overdue=&page=` (50 a page: `{ invoices, page, pageSize, total }`) | `billing.view` |
 | GET | `/billing/invoices/:id`, `/billing/invoices/:id/pdf` | `billing.view` |
 | POST | `/billing/invoices/:id/void` `{ reason }` | `billing.manage_subscriptions` |
 | POST | `/billing/invoices/:id/email` | `billing.manage_subscriptions` |
@@ -382,7 +395,8 @@ Platform Owner gets them all automatically. Client Support's defaults are unchan
 Errors use the existing `{ success: false, message, code }` shape via `PlatformRequestError`
 (`409 SUBSCRIPTION_EXISTS`, `409 TENANT_NOT_ACTIVE`, `409 PLAN_INACTIVE`, `409 PLAN_CYCLE_NOT_OFFERED`,
 `409 INVOICE_HAS_PAYMENT`, `409 INVOICE_NOT_OPEN`, `409 OVERPAYMENT`, `409 CHANGE_AT_RENEWAL`,
-`409 SUBSCRIPTION_BUSY`, `409 BILLING_NOT_CONFIGURED`, …).
+`409 SUBSCRIPTION_BUSY`, `409 BILLING_NOT_CONFIGURED`, `409 SIGNUP_DECIDED`, `409 SIGNUP_APPROVAL_IN_PROGRESS`,
+`409 SIGNUP_KEY_FIXED`, `409 SIGNUP_PROVISIONED`, …). A subscription in a response never shows the job's `lock`.
 
 ### 7.2 Website (`/api/platform/public`, `X-Signup-Key`) — see §4.6
 
@@ -392,7 +406,7 @@ Mounted in `platform.routes.js` **before** `router.use(protectPlatform)`.
 
 | Method | Endpoint | Returns |
 |---|---|---|
-| GET | `/api/billing/subscription` | `{ subscription: null }` for a company without one; else plan, cycle, status, period, pending change / cancellation, and its invoices (no payment internals) |
+| GET | `/api/billing/subscription` | `data: { subscription: null }` for a company without one; else `data: { subscription, invoices }`: plan, cycle, pricing, discount, status, dates, pending change / cancellation, billing contact; each invoice's number, period, total, paid, balance, status, overdue, dates (no payments, notes or internals) |
 | GET | `/api/billing/invoices/:id/pdf` | the PDF, only if the invoice belongs to `req.tenant` (else 404) |
 
 ## 8. Adding a payment gateway later
@@ -468,18 +482,23 @@ All new code in `server/src/platform/billing/`.
 | `server/test/billingPayments.test.js` | **new.** Partial / full / overpay; reversal reopens; void refused with payment; numbering per year; past_due ↔ active; auto-suspend off by default; on → suspends after grace; reactivates only when billing suspended; staff status change clears the flag. |
 | `server/test/billingInvoicePdf.test.js` | **new.** The PDF's text (seller, buyer, lines, totals, words, bank), deterministic, stamps; email attaches it; failure recorded, resend. |
 
-### Step 3 — Sign-ups, routes and wiring
+### Step 3 — Sign-ups, routes and wiring ✅
 
 | File | Change |
 |---|---|
-| `server/src/platform/billing/signupRequests.service.js` | **new.** `createFromWebsite`, `keyAvailability`, list / get, `rejectRequest`, `approveRequest` (§4.6). |
+| `server/src/platform/billing/signupRequests.service.js` | **new.** `createFromWebsite`, `keyAvailability`, `listRequests`, `getRequest` (+ pre-filled form), `rejectRequest`, `approveRequest` (§4.6). |
+| `server/src/platform/billing/billingSubscriptions.service.js` | Reads: `listSubscriptions`, `getSubscriptionDetail`, `companySubscription` (§7.3); exports `usablePlan`. |
+| `server/src/platform/billing/billingInvoices.service.js` | Reads: `listInvoices`, `getInvoice`, `companyInvoicePdf`; a malformed id is 404. |
+| `server/src/platform/billing/billingEmails.js` | `sendSignupNotice` to `notifyEmail`. |
+| `server/src/platform/models/SignupRequest.js` | `approval.firstStartedAt`. |
 | `server/src/platform/routes/billing.routes.js`, `signupRequests.routes.js`, `public.routes.js` | **new.** §7.1, §7.2. |
 | `server/src/platform/middleware/rateLimits.js` | `publicSignupLimiter`. |
 | `server/src/platform/platform.routes.js` | Mount `/public` before `protectPlatform`; `/billing` and `/signup-requests` after. |
 | `server/src/modules/shared/billing.routes.js`, `server/src/app.js` | **new** company routes (§7.3) and their mount. |
 | `server/server.js` | `cron.schedule('15 * * * *', () => runBillingCycle(), { timezone: 'Etc/UTC' })`. |
 | `server/.env.example` | `SIGNUP_API_KEY`, `BILLING_JOB_DISABLED`. |
-| `server/test/billingAccess.test.js`, `signupRequests.test.js` | **new.** Every route: 401 / 403 (Support) / 200; public 404 / 401 / 200; company route needs `settings.manage`, `{ subscription: null }` without one, never another company's invoice; sign-up idempotency, approve resumes, reject. |
+| `server/test/billingAccess.test.js` | **new.** Every console route: 401; 403 for Support; 403 for a role missing any one of its permissions; allowed with exactly them. Errors keep status and code; invoice and subscription filters. Public: 404 without `SIGNUP_API_KEY`, 401 for a missing / wrong key or a staff token, 200 / 201 with it. Company: needs `settings.manage` and its own company's token, `{ subscription: null }` without one, no payment internals or notes, never another company's invoice PDF. |
+| `server/test/signupRequests.test.js` | **new.** Stored and notified; idempotent on `requestId`; validation; key availability; pre-filled form; reject; approve (with / without trial); bad form changes nothing; resumes after a provisioning, subscription or finish failure without repeating work; a crash after provisioning adopts its own company, never a stranger's; concurrent approvals. |
 
 ### Step 4 — Console and company UI
 

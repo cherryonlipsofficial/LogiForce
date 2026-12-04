@@ -5,6 +5,7 @@
  *
  *   sendInvoiceEmail      the tax invoice, PDF attached, to the company's billing contact
  *   sendSuspensionNotice  to settings.notifyEmail when billing suspends a company
+ *   sendSignupNotice      to settings.notifyEmail when a sign-up request arrives from the website
  */
 const emailUtils = require('../../utils/email');
 const { formatDay, formatAmount } = require('./billingMath');
@@ -89,4 +90,35 @@ const sendSuspensionNotice = async ({ to, tenantKey, tenantName, invoices, grace
   });
 };
 
-module.exports = { buildInvoiceEmail, sendInvoiceEmail, sendSuspensionNotice };
+/**
+ * Tell staff a company asked for LogiForce on the website. Throws if the send fails.
+ * @param {{ to: string, request: object }} args  request: a SignupRequest
+ */
+const sendSignupNotice = async ({ to, request }) => {
+  const company = request.company?.name || '';
+  const subject = `New sign-up request: ${company}`;
+  const details = [
+    `Company: ${company}${request.company?.desiredKey ? ` (wants ${request.company.desiredKey})` : ''}`,
+    `Admin: ${request.admin?.name || ''} <${request.admin?.email || ''}>`,
+    request.contact?.phone ? `Phone: ${request.contact.phone}` : null,
+    `Plan: ${request.planKey}, ${request.billingCycle}`,
+  ].filter(Boolean);
+  const text = [
+    `${company} asked for LogiForce on the website.`,
+    '',
+    ...details,
+    '',
+    'Review it under Sign-ups in the platform console.',
+  ].join('\n');
+  const bodyHtml = `
+    <p style="${P}">${escapeHtml(company)} asked for LogiForce on the website.</p>
+    <p style="${SMALL}">${details.map(escapeHtml).join('<br/>')}</p>
+    <p style="${SMALL}">Review it under Sign-ups in the platform console.</p>`;
+  return emailUtils.sendMail({
+    to, subject, text, html: renderShell({ tenant: 'LogiForce Platform', heading: 'New sign-up request', bodyHtml }),
+  });
+};
+
+module.exports = {
+  buildInvoiceEmail, sendInvoiceEmail, sendSuspensionNotice, sendSignupNotice,
+};

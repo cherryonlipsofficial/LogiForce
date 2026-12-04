@@ -1,13 +1,15 @@
 /**
  * Company subscriptions (docs/SUBSCRIPTION_BILLING.md §3.3, §4).
  *
- *   startSubscription   POST   /api/platform/billing/subscriptions                       (step 3)
+ *   startSubscription   POST   /api/platform/billing/subscriptions
  *   updateSubscription  PATCH  /api/platform/billing/subscriptions/:tenantKey
  *   changePlan          POST   /api/platform/billing/subscriptions/:tenantKey/change-plan
  *   clearPendingChange  DELETE /api/platform/billing/subscriptions/:tenantKey/pending-change
  *   cancelSubscription  POST   /api/platform/billing/subscriptions/:tenantKey/cancel
  *   undoCancel          POST   /api/platform/billing/subscriptions/:tenantKey/undo-cancel
  *   syncSubscription    the billing job's step for one subscription (renew, invoice)
+ *   listSubscriptions, getSubscriptionDetail   GET /api/platform/billing/subscriptions[/:tenantKey]
+ *   companySubscription GET    /api/billing/subscription (the company app)
  *
  * Anything that issues or voids invoices runs under the subscription's lock
  * (withSubscriptionLock), so two servers, or a server and a staff action,
@@ -16,13 +18,13 @@
 const crypto = require('crypto');
 const logger = require('../../utils/logger');
 const platformModels = require('../models');
-const { LIVE_SUBSCRIPTION_STATUSES } = require('../models/billingShared');
+const { LIVE_SUBSCRIPTION_STATUSES, SUBSCRIPTION_STATUSES } = require('../models/billingShared');
 const {
-  BILLING_CYCLES, startOfUtcDay, addDays, periodEndFor, periodLabel, nextPeriod, pricingSnapshot,
+  BILLING_CYCLES, round2, startOfUtcDay, addDays, periodEndFor, periodLabel, nextPeriod, pricingSnapshot,
 } = require('./billingMath');
 const { getBillingSettings, assertCanIssue } = require('./billingSettings.service');
 const { findPlanOr404 } = require('./billingPlans.service');
-const { BILLING_ACTOR, refreshDunning } = require('./billingDunning');
+const { BILLING_ACTOR, refreshDunning, isOverdue } = require('./billingDunning');
 const {
   issueInvoice, voidInvoice, currentPeriodInvoice, invoiceReasonFor,
 } = require('./billingInvoices.service');
@@ -598,6 +600,123 @@ const undoCancel = async ({ tenantKey, actor = BILLING_ACTOR, req } = {}) => {
   return { subscription: saved, changed: true };
 };
 
+// ── Reads ──
+
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** A subscription as staff see it: everything except the job's lock. */
+const subscriptionView = (sub) => {
+  const { lock, ...rest } = sub;
+  return rest;
+};
+
+const invoiceSummary = (invoice, now) => ({
+  _id: invoice._id,
+  invoiceNo: invoice.invoiceNo,
+  reason: invoice.reason,
+  period: invoice.period,
+  currency: invoice.currency,
+  total: invoice.total,
+  amountPaid: invoice.amountPaid,
+  balance: invoice.status === 'void' ? 0 : round2(invoice.total - invoice.amountPaid),
+  status: invoice.status,
+  overdue: isOverdue(invoice, now),
+  issueDate: invoice.issueDate,
+  dueDate: invoice.dueDate,
+});
+
+/**
+ * Every subscription, newest first, with its company's name and status.
+ * `search` matches the company key or name, the plan or the billing contact.
+ */
+const listSubscriptions = async ({ status, search } = {}) => {
+  const { TenantSubscription, Tenant } = platformModels.getPlatformModels();
+  const filter = {};
+  if (status !== undefined && status !== '') {
+    if (!SUBSCRIPTION_STATUSES.includes(status)) throw badRequest(`status must be one of ${SUBSCRIPTION_STATUSES.join(', ')}`);
+    filter.status = status;
+  }
+  const term = typeof search === 'string' ? search.trim().slice(0, 100) : '';
+  if (term) {
+    const re = { $regex: escapeRegex(term), $options: 'i' };
+    const named = await Tenant.find({ name: re }).select('key').lean();
+    filter.$or = [
+      { tenantKey: re }, { planKey: re }, { planName: re }, { 'billingContact.name': re }, { 'billingContact.email': re },
+      { tenantKey: { $in: named.map((t) => t.key) } },
+    ];
+  }
+  const subs = await TenantSubscription.find(filter).sort({ createdAt: -1 }).lean();
+  const tenants = await Tenant.find({ key: { $in: subs.map((s) => s.tenantKey) } }).select('key name status').lean();
+  const byKey = new Map(tenants.map((t) => [t.key, t]));
+  return {
+    subscriptions: subs.map((s) => ({
+      ...subscriptionView(s),
+      tenant: byKey.has(s.tenantKey)
+        ? { key: s.tenantKey, name: byKey.get(s.tenantKey).name, status: byKey.get(s.tenantKey).status }
+        : { key: s.tenantKey, name: '', status: null },
+    })),
+  };
+};
+
+/** One company's subscription with all its invoices (newest first) and what it owes. */
+const getSubscriptionDetail = async (tenantKey, { now = new Date() } = {}) => {
+  const { SubscriptionInvoice, Tenant } = platformModels.getPlatformModels();
+  const sub = await findSubscriptionOr404(tenantKey);
+  const [tenant, invoices] = await Promise.all([
+    Tenant.findOne({ key: sub.tenantKey }).select('key name status').lean(),
+    SubscriptionInvoice.find({ tenantKey: sub.tenantKey }).sort({ issueDate: -1, invoiceNo: -1 }).lean(),
+  ]);
+  const summaries = invoices.map((i) => invoiceSummary(i, now));
+  return {
+    subscription: subscriptionView(sub),
+    tenant: tenant ? { key: tenant.key, name: tenant.name, status: tenant.status } : { key: sub.tenantKey, name: '', status: null },
+    invoices: summaries,
+    balance: round2(summaries.reduce((sum, i) => sum + (i.status === 'open' ? i.balance : 0), 0)),
+  };
+};
+
+/**
+ * What a company sees of its own subscription (GET /api/billing/subscription):
+ * plan, cycle, status, period, pending change / cancellation and its invoices.
+ * No payments, staff notes or billing internals.
+ * `{ subscription: null }` for a company without one.
+ */
+const companySubscription = async (tenantKey, { now = new Date() } = {}) => {
+  const { TenantSubscription, SubscriptionInvoice, SubscriptionPlan } = platformModels.getPlatformModels();
+  const sub = await TenantSubscription.findOne({ tenantKey: normaliseKey(tenantKey) }).lean();
+  if (!sub) return { subscription: null };
+  const invoices = await SubscriptionInvoice.find({ tenantKey: sub.tenantKey }).sort({ issueDate: -1, invoiceNo: -1 }).lean();
+  let pendingChange = null;
+  if (sub.pendingChange?.planKey) {
+    const plan = await SubscriptionPlan.findOne({ key: sub.pendingChange.planKey }).select('name').lean();
+    pendingChange = {
+      planKey: sub.pendingChange.planKey,
+      planName: plan?.name || sub.pendingChange.planKey,
+      billingCycle: sub.pendingChange.billingCycle,
+      from: sub.currentPeriodEnd,
+    };
+  }
+  return {
+    subscription: {
+      planKey: sub.planKey,
+      planName: sub.planName,
+      billingCycle: sub.billingCycle,
+      pricing: sub.pricing,
+      discountPercent: sub.discountPercent,
+      status: sub.status,
+      startedAt: sub.startedAt,
+      trialEndsAt: sub.trialEndsAt,
+      currentPeriodStart: sub.currentPeriodStart,
+      currentPeriodEnd: sub.currentPeriodEnd,
+      cancelAtPeriodEnd: sub.cancelAtPeriodEnd,
+      cancelledAt: sub.cancelledAt,
+      pendingChange,
+      billingContact: pick(sub.billingContact || {}, ['name', 'email', 'phone', 'address', 'trn']),
+    },
+    invoices: invoices.map((i) => invoiceSummary(i, now)),
+  };
+};
+
 module.exports = {
   LOCK_MS,
   withSubscriptionLock,
@@ -609,4 +728,9 @@ module.exports = {
   clearPendingChange,
   cancelSubscription,
   undoCancel,
+  usablePlan,
+  invoiceSummary,
+  listSubscriptions,
+  getSubscriptionDetail,
+  companySubscription,
 };
