@@ -1,9 +1,10 @@
 # Subscription billing — design and implementation plan
 
-Status: **steps 1–7 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
+Status: **steps 1–8 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
 routes and wiring; console and company UI; billing operations: summary, manual issue, plan access, invoice filters;
 the scheduled billing job: invoice first, start-up run, one run per process, suspension through `setTenantStatus`;
-the public website API `/api/public` and sign-up approval from the Billing routes).
+the public website API `/api/public` and sign-up approval from the Billing routes;
+what a company admin sees: `/api/subscription` and the *Subscription & billing* settings tab).
 
 LogiForce sells itself to companies (tenants) on subscription plans. Clients will pick a plan on the future
 website (Logiforce.com); platform staff approve them in the platform console, and the platform invoices each
@@ -508,12 +509,14 @@ Mounted in `platform.routes.js` **before** `router.use(protectPlatform)`.
 
 Mounted in `app.js` above `resolveTenant`, with its own 404 and error handler.
 
-### 7.3 Company app (`/api/billing`, tenant token, `settings.manage`)
+### 7.3 Company app (`/api/subscription`, tenant token, `settings.manage`)
+
+Mounted in `app.js` after `resolveTenant`. Reads the platform database for `req.tenant.key` only; never writes.
 
 | Method | Endpoint | Returns |
 |---|---|---|
-| GET | `/api/billing/subscription` | `data: { subscription: null }` for a company without one; else `data: { subscription, invoices }`: plan, cycle, pricing, discount, status, dates, pending change / cancellation, billing contact; each invoice's number, period, total, paid, balance, status, overdue, dates (no payments, notes or internals) |
-| GET | `/api/billing/invoices/:id/pdf` | the PDF, only if the invoice belongs to `req.tenant` (else 404) |
+| GET | `/api/subscription` | `data: { subscription: null }` for a company without one; else `data: { subscription, invoices, bank }`: plan, cycle, pricing, discount, status, dates (current period, trial end, `nextInvoiceDate` — trial end or period end; `null` once cancelled or set to end), pending change / cancellation, billing contact; each invoice's number, period, total, paid, balance, status, overdue, dates — voided invoices left out (no payments, notes or internals); `bank` is the seller's `{ accountName, bankName, accountNo, iban, swift }` from billing settings |
+| GET | `/api/subscription/invoices/:id/pdf` | the PDF, only if the invoice belongs to `req.tenantKey` and isn't void (else 404) |
 
 ## 8. Adding a payment gateway later
 
@@ -659,6 +662,19 @@ All new code in `server/src/platform/billing/`.
 | `server/.env.example`, `README.md` | `WEBSITE_API_KEY`, the CORS note, API rows. |
 | `server/test/publicSignups.test.js` | **new.** Plans; key check; stored + notified; validation; honeypot; duplicate email; rate limits; API key; own 404 / 500; approve defaults and overrides (provisionTenant stubbed); refusals change nothing; retry after a provisioning / subscription failure, live subscription reused, company gone → provisioned again. `billingAccess.test.js` covers the routes' permissions. |
 
+### Step 8 — What a company admin sees ✅
+
+| File | Change |
+|---|---|
+| `server/src/modules/shared/subscription.routes.js`, `server/src/app.js` | **new** `/api/subscription` (§7.3), mounted after `resolveTenant`; replaces the step 3 `/api/billing` company router (`billing.routes.js`, removed). |
+| `server/src/platform/billing/billingSubscriptions.service.js` | `companySubscription`: no void invoices, `nextInvoiceDate`, the seller's `bank` details. |
+| `server/src/platform/billing/billingInvoices.service.js` | `companyInvoicePdf`: a void invoice is 404; ownership checked before rendering. |
+| `client/src/api/subscriptionApi.js` | **new**, replaces `billingApi.js`. |
+| `client/src/pages/Settings/Settings.jsx` | Two tabs (`?tab=subscription` in the URL): *Company* (the `CompanyPanel`, unchanged) and *Subscription & billing*. |
+| `client/src/components/settings/SubscriptionPanel.jsx` | Plan card (status badge, price, period or trial end, next invoice date, balance due), trial / overdue / cancellation / plan-change notices, invoice table with PDF download (`utils/downloadBlob.js`), bank details. *No subscription yet* when there is none. Billing dates formatted with `timeZone: 'UTC'`. |
+| `server/test/billingAccess.test.js` | Company routes moved to `/api/subscription`; next invoice date, bank details, void invoices hidden and not downloadable, reads change nothing. |
+| `README.md` | API table. |
+
 ### Explicitly not touched
 
 `config/permissions.js`, `config/defaultRoles.js`, role sync, `models/Tenant.js`, `middleware/tenant.js`,
@@ -673,4 +689,5 @@ All new code in `server/src/platform/billing/`.
 - A manual run against a local MongoDB: create a plan, start a subscription on an existing company (first invoice
   + PDF + email in `EMAIL_DEV_LOG` mode), record a payment, run `runBillingCycle` with a faked clock across a
   renewal, approve a sign-up posted with `curl` and `X-Signup-Key`; confirm a company **without** a subscription
-  behaves exactly as before (no Settings panel, no job activity, no DB opened).
+  behaves exactly as before (its *Subscription & billing* tab says *No subscription yet*; no job activity, no DB
+  opened).

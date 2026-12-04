@@ -272,12 +272,14 @@ Mounted above the tenant middleware, with its own 404. Called from Logiforce.com
 
 Tenant keys: a lowercase letter, then 2–30 lowercase letters, digits or hyphens (`/^[a-z][a-z0-9-]{2,30}$/`), and not reserved (`www`, `api`, `admin`, `app`, `platform`, `mail`, `static`, …). The database is `logiforce_<key>` (hyphens become underscores).
 
-### Billing (company, `/api/billing`)
+### Subscription (company, `/api/subscription`)
+
+Read-only; shown under Settings → *Subscription & billing*.
 
 | Method | Endpoint | Description | Permission |
 |--------|----------|-------------|------------|
-| GET | /api/billing/subscription | The company's own subscription and invoices; `{ subscription: null }` without one | settings.manage |
-| GET | /api/billing/invoices/:id/pdf | One of the company's own invoices as a PDF (any other is 404) | settings.manage |
+| GET | /api/subscription | The company's own subscription, next invoice date, invoices (not voided ones) and the bank details to pay into; `{ subscription: null }` without one | settings.manage |
+| GET | /api/subscription/invoices/:id/pdf | One of the company's own invoices as a PDF (any other, or a voided one, is 404) | settings.manage |
 
 ### Users and roles (company)
 
