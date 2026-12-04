@@ -67,20 +67,38 @@ function RoleModal({ role, groups, myPermissions, onClose, onDone }) {
         {Object.entries(groups).map(([group, perms]) => (
           <div key={group}>
             <div style={labelStyle}>{group}</div>
-            {perms.map((p) => {
-              const mine = myPermissions.includes(p.key);
-              return (
-                <label key={p.key} style={{ display: 'flex', gap: 8, fontSize: 13, padding: '4px 0', opacity: mine ? 1 : 0.55, cursor: mine ? 'pointer' : 'not-allowed' }}>
-                  <input type="checkbox" checked={form.permissions.includes(p.key)} disabled={!mine} onChange={(e) => toggle(p.key, e.target.checked)} style={{ marginTop: 3 }} />
-                  <span>
-                    {p.label}
-                    <span style={{ display: 'block', fontSize: 11, color: 'var(--text3)' }}>
-                      {p.description}{!mine && ' — you don’t hold this, so you can’t give it'}
+            <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
+              {perms.map((p, i) => {
+                const mine = myPermissions.includes(p.key);
+                return (
+                  <label
+                    key={p.key}
+                    style={{
+                      display: 'flex', alignItems: 'flex-start', gap: 12, padding: '10px 12px',
+                      borderTop: i === 0 ? 'none' : '1px solid var(--border)',
+                      opacity: mine ? 1 : 0.55, cursor: mine ? 'pointer' : 'not-allowed', textAlign: 'left',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={form.permissions.includes(p.key)}
+                      disabled={!mine}
+                      onChange={(e) => toggle(p.key, e.target.checked)}
+                      style={{
+                        width: 16, height: 16, minWidth: 16, flexShrink: 0, margin: '2px 0 0', padding: 0,
+                        accentColor: '#4f8ef7', cursor: 'inherit',
+                      }}
+                    />
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: 'block', fontSize: 13, color: 'var(--text)' }}>{p.label}</span>
+                      <span style={{ display: 'block', fontSize: 11, color: 'var(--text3)', marginTop: 2, lineHeight: 1.45 }}>
+                        {p.description}{!mine && ' — you don’t hold this, so you can’t give it'}
+                      </span>
                     </span>
-                  </span>
-                </label>
-              );
-            })}
+                  </label>
+                );
+              })}
+            </div>
           </div>
         ))}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
