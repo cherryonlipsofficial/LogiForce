@@ -78,6 +78,13 @@ const tenantSubscriptionSchema = new Schema(
     suspendedForNonPayment: { type: Boolean, default: false },
 
     notes: { type: String, trim: true, default: '' },
+
+    // Short lock taken by whoever is billing this subscription (the job on any
+    // server, or a staff action that issues / voids invoices). Expires by itself.
+    lock: { type: new Schema({ token: String, until: Date }, { _id: false }), default: null },
+    // Set while a "change plan now" replaces this invoice; the job finishes the
+    // replacement if the change was interrupted.
+    rebillInvoiceId: { type: Schema.Types.ObjectId, ref: 'SubscriptionInvoice', default: null },
   },
   { timestamps: true }
 );

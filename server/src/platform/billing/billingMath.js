@@ -109,6 +109,7 @@ const addMonths = (date, months, anchorDay) => {
 /** End (exclusive) of the period that starts on `start`. */
 const periodEndFor = (start, cycle, anchorDay) => addMonths(startOfUtcDay(start), cycleMonths(cycle), anchorDay);
 
+/** "04 Dec 2026" (UTC). */
 const formatDay = (date) => {
   const d = toDate(date);
   return `${String(d.getUTCDate()).padStart(2, '0')} ${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
@@ -265,6 +266,13 @@ const computeInvoice = ({
   };
 };
 
+/** "12,345.60": 2 decimals, comma thousands; the same on every server whatever its locale. */
+const formatAmount = (amount) => {
+  const fixed = round2(amount).toFixed(2);
+  const [whole, cents] = fixed.replace('-', '').split('.');
+  return `${fixed.startsWith('-') ? '-' : ''}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents}`;
+};
+
 /** "LF-2026-00001". The sequence comes from an atomic counter per prefix and year. */
 const formatInvoiceNo = (prefix, year, seq) => {
   if (typeof prefix !== 'string' || !/^[A-Z][A-Z0-9]{0,9}$/.test(prefix)) {
@@ -304,6 +312,8 @@ module.exports = {
   addMonths,
   periodEndFor,
   periodLabel,
+  formatDay,
+  formatAmount,
   nextPeriod,
   periodKeyFor,
   pricingSnapshot,

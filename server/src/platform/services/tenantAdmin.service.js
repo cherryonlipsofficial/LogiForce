@@ -311,6 +311,21 @@ const updateTenant = async ({ key, body, actor = SYSTEM_ACTOR, req } = {}) => {
   return { tenant: tenantDetail(saved), changed, roleSync: roleSyncResult };
 };
 
+/**
+ * A staff status change takes the company out of billing's hands: billing
+ * reactivates on payment only a company it suspended itself and nobody has
+ * touched since (platform/billing/billingDunning.js). No-op for a company
+ * without a subscription.
+ */
+const clearBillingSuspension = async (tenantKey) => {
+  const { TenantSubscription } = platformModels.getPlatformModels();
+  if (!TenantSubscription) return; // only tests that fake an older set of platform models
+  await TenantSubscription.updateOne(
+    { tenantKey, suspendedForNonPayment: true },
+    { $set: { suspendedForNonPayment: false } }
+  );
+};
+
 const STATUS_CHANGES = Object.freeze({
   suspended: { from: ['active'], action: 'tenant.suspend', verb: 'suspended' },
   active: { from: ['suspended', 'archived'], action: 'tenant.reactivate', verb: 'reactivated' },
@@ -342,6 +357,7 @@ const setTenantStatus = async ({ key, to, reason, actor = SYSTEM_ACTOR, req } = 
   ).lean();
   if (!saved) throw conflict('TENANT_CHANGED', `"${tenant.key}" changed while saving; reload and try again.`);
   invalidateTenantCache(saved.key);
+  await clearBillingSuspension(saved.key);
 
   await PlatformAuditLog.record({
     actor,

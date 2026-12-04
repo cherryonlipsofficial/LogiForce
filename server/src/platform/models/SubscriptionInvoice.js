@@ -17,7 +17,7 @@
 const { Schema } = require('mongoose');
 const { BILLING_CYCLES } = require('../billing/billingMath');
 const {
-  INVOICE_STATUSES, PAYMENT_METHODS, isMoney, money, currency, email, wholeNumberValidator, actorSchema,
+  INVOICE_STATUSES, INVOICE_REASONS, PAYMENT_METHODS, isMoney, money, currency, email, wholeNumberValidator, actorSchema,
 } = require('./billingShared');
 
 const lineSchema = new Schema(
@@ -47,6 +47,10 @@ const paymentSchema = new Schema(
     receivedAt: { type: Date, required: [true, 'receivedAt is required'] },
     recordedBy: { type: actorSchema, default: () => ({}) },
     recordedAt: { type: Date, default: Date.now },
+    // A reversed payment stays on record but no longer counts towards amountPaid.
+    reversedAt: { type: Date, default: null },
+    reversedBy: { type: actorSchema, default: null },
+    reverseReason: { type: String, trim: true, default: '' },
   },
   { _id: true }
 );
@@ -90,6 +94,10 @@ const subscriptionInvoiceSchema = new Schema(
     },
     // Unset when voided; see the index below.
     periodKey: { type: String },
+    // Why it was issued.
+    reason: { type: String, enum: INVOICE_REASONS, required: [true, 'reason is required'] },
+    // The invoice this one replaces (plan changed during the period).
+    supersedes: { type: Schema.Types.ObjectId, ref: 'SubscriptionInvoice', default: null },
     period: {
       start: { type: Date, required: [true, 'period.start is required'] },
       end: { type: Date, required: [true, 'period.end is required'] }, // exclusive
@@ -103,6 +111,8 @@ const subscriptionInvoiceSchema = new Schema(
     currency: currency(),
     seller: { type: sellerSchema, default: () => ({}) },
     billTo: { type: billToSchema, default: () => ({}) },
+    // Settings' invoiceFooter at issue, printed at the bottom of the PDF.
+    footer: { type: String, default: '' },
     lines: {
       type: [lineSchema],
       validate: { validator: (v) => Array.isArray(v) && v.length > 0, message: 'An invoice needs at least one line' },

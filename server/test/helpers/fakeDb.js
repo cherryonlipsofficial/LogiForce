@@ -1,8 +1,11 @@
 /**
  * Minimal in-memory stand-ins for Mongoose models, for tests that must not need
  * MongoDB. Supports the filters and updates the platform code uses: equality
- * (arrays: "contains"), RegExp values, dotted paths, $or, $ne, $in, $nin, $gt,
- * $gte, $lt, $lte, $regex (+ $options); $set, $setOnInsert, $inc; upsert.
+ * (arrays: "contains"), RegExp values, dotted paths, $or, $and, $ne, $in, $nin,
+ * $gt, $gte, $lt, $lte, $exists, $regex (+ $options); $set, $setOnInsert,
+ * $inc, $unset, $push (+ $each); upsert (updateOne, findOneAndUpdate).
+ * Unique fields can be partial, like a partialFilterExpression:
+ *   unique: ['key', { field: 'periodKey', when: (doc) => typeof doc.periodKey === 'string' }]
  * Queries support .sort() (one or more fields), .skip(), .limit().
  * Reads return deep copies (like .lean()).
  */
@@ -52,6 +55,7 @@ const matchesValue = (actual, cond) => {
       case '$gte': return actual != null && actual >= v;
       case '$lt': return actual != null && actual < v;
       case '$lte': return actual != null && actual <= v;
+      case '$exists': return v ? actual !== undefined : actual === undefined;
       case '$regex': return typeof actual === 'string' && new RegExp(v, cond.$options || '').test(actual);
       case '$options': return true;
       default: throw new Error(`fakeDb: unsupported operator ${op}`);
@@ -59,9 +63,17 @@ const matchesValue = (actual, cond) => {
   });
 };
 
-const matches = (doc, filter = {}) => Object.entries(filter).every(([path, cond]) => (path === '$or'
-  ? cond.some((f) => matches(doc, f))
-  : matchesValue(getPath(doc, path), cond)));
+const matches = (doc, filter = {}) => Object.entries(filter).every(([path, cond]) => {
+  if (path === '$or') return cond.some((f) => matches(doc, f));
+  if (path === '$and') return cond.every((f) => matches(doc, f));
+  return matchesValue(getPath(doc, path), cond);
+});
+
+const unsetPath = (doc, path) => {
+  const keys = path.split('.');
+  const parent = keys.slice(0, -1).reduce((v, k) => (v == null ? undefined : v[k]), doc);
+  if (parent && typeof parent === 'object') delete parent[keys.at(-1)];
+};
 
 const compare = (a, b) => {
   if (a === b) return 0;
@@ -75,6 +87,22 @@ const applyUpdate = (doc, update, inserting) => {
   for (const [path, value] of Object.entries(update.$set || {})) setPath(doc, path, clone(value));
   if (inserting) for (const [path, value] of Object.entries(update.$setOnInsert || {})) setPath(doc, path, clone(value));
   for (const [path, value] of Object.entries(update.$inc || {})) setPath(doc, path, (getPath(doc, path) || 0) + value);
+  for (const path of Object.keys(update.$unset || {})) unsetPath(doc, path);
+  for (const [path, value] of Object.entries(update.$push || {})) {
+    const items = value && typeof value === 'object' && Array.isArray(value.$each) ? value.$each : [value];
+    const list = Array.isArray(getPath(doc, path)) ? getPath(doc, path) : [];
+    list.push(...items.map((item) => (item && typeof item === 'object' && !(item instanceof Date)
+      && !(item instanceof mongoose.Types.ObjectId) && item._id === undefined
+      ? { _id: new mongoose.Types.ObjectId(), ...clone(item) } : clone(item))));
+    setPath(doc, path, list);
+  }
+};
+
+const upsertDoc = (filter, update) => {
+  const fresh = { _id: new mongoose.Types.ObjectId() };
+  for (const [k, v] of Object.entries(filter)) if (!k.startsWith('$') && !isOperatorObject(v)) setPath(fresh, k, clone(v));
+  applyUpdate(fresh, update, true);
+  return fresh;
 };
 
 /**
@@ -133,14 +161,23 @@ const makeModel = (docs = [], { unique = [], onCreate } = {}) => {
       throw error;
     }
   };
+  const uniqueRules = unique.map((u) => (typeof u === 'string' ? { field: u, when: (d) => d[u] !== undefined } : u));
   const checkUnique = (doc, except) => {
-    for (const field of unique) {
-      if (doc[field] !== undefined && model.docs.some((d) => d !== except && idEq(d[field], doc[field]))) {
+    for (const { field, when } of uniqueRules) {
+      if (when(doc) && model.docs.some((d) => d !== except && when(d) && idEq(d[field], doc[field]))) {
         const err = new Error(`E11000 duplicate key error collection: ${field}_1 dup key`);
         err.code = 11000;
         throw err;
       }
     }
+  };
+  // Apply an update, refusing it (document unchanged) if it breaks a unique field.
+  const updateChecked = (doc, update) => {
+    const next = clone(doc);
+    applyUpdate(next, update, false);
+    checkUnique(next, doc);
+    for (const k of Object.keys(doc)) delete doc[k];
+    Object.assign(doc, next);
   };
   const withMethods = (doc) => ({ ...clone(doc), toObject: () => clone(doc), toJSON: () => clone(doc) });
 
@@ -164,13 +201,12 @@ const makeModel = (docs = [], { unique = [], onCreate } = {}) => {
       model.writes += 1;
       const doc = model.docs.find((d) => matches(d, filter));
       if (doc) {
-        applyUpdate(doc, update, false);
+        updateChecked(doc, update);
         return { matchedCount: 1, modifiedCount: 1 };
       }
       if (!upsert) return { matchedCount: 0, modifiedCount: 0 };
-      const fresh = { _id: new mongoose.Types.ObjectId() };
-      for (const [k, v] of Object.entries(filter)) if (!isOperatorObject(v)) setPath(fresh, k, clone(v));
-      applyUpdate(fresh, update, true);
+      const fresh = upsertDoc(filter, update);
+      checkUnique(fresh);
       model.docs.push(fresh);
       return { matchedCount: 0, upsertedCount: 1 };
     },
@@ -181,11 +217,20 @@ const makeModel = (docs = [], { unique = [], onCreate } = {}) => {
       for (const doc of docs) applyUpdate(doc, update, false);
       return { matchedCount: docs.length, modifiedCount: docs.length };
     },
-    findOneAndUpdate: (filter, update) => query(() => {
+    // Always returns the document after the update (callers here pass { new: true }).
+    findOneAndUpdate: (filter, update, { upsert } = {}) => query(() => {
+      maybeFail('findOneAndUpdate');
       const doc = model.docs.find((d) => matches(d, filter));
-      if (!doc) return null;
+      if (!doc) {
+        if (!upsert) return null;
+        const fresh = upsertDoc(filter, update);
+        checkUnique(fresh);
+        model.writes += 1;
+        model.docs.push(fresh);
+        return fresh;
+      }
       model.writes += 1;
-      applyUpdate(doc, update, false);
+      updateChecked(doc, update);
       return doc;
     }),
     findOneAndDelete: (filter) => query(() => {

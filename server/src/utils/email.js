@@ -63,13 +63,18 @@ const unverifiedSenderDomain = (msg = '') => {
 /**
  * Send an email. Throws on failure so callers can roll back any state they
  * persisted in anticipation of the email going out (reset tokens, OTPs).
+ *
+ * `attachments` (optional): [{ filename, content: Buffer }], passed to Resend
+ * as is. Without it the call is exactly what it always was.
  */
-const sendMail = async ({ to, subject, html, text }) => {
+const sendMail = async ({ to, subject, html, text, attachments }) => {
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   if (isDevLogMode()) {
     logger.warn('EMAIL_DEV_LOG: email not sent — logged to console instead', {
       to,
       subject,
       text,
+      ...(hasAttachments ? { attachments: attachments.map((a) => a.filename) } : {}),
     });
     return { id: 'dev-log', devLog: true };
   }
@@ -80,7 +85,9 @@ const sendMail = async ({ to, subject, html, text }) => {
   }
 
   const from = defaultFromAddress();
-  const { data, error } = await resendClient.emails.send({ from, to, subject, html, text });
+  const { data, error } = await resendClient.emails.send({
+    from, to, subject, html, text, ...(hasAttachments ? { attachments } : {}),
+  });
   if (error) {
     const raw = error.message || 'Resend rejected the email';
     if (isResendTestingModeError(raw)) {

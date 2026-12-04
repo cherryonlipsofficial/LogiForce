@@ -105,6 +105,7 @@ describe('TenantSubscription', () => {
     assert.deepEqual([s.status, s.discountPercent, s.cancelAtPeriodEnd, s.suspendedForNonPayment, s.pendingChange],
       ['active', 0, false, false, null]);
     assert.equal(s.pricing.currency, 'AED');
+    assert.deepEqual([s.lock, s.rebillInvoiceId], [null, null]);
     assert.equal(Subscription.schema.path('tenantKey').options.unique, true);
   });
 
@@ -135,7 +136,7 @@ describe('TenantSubscription', () => {
 describe('SubscriptionInvoice', () => {
   const valid = () => ({
     invoiceNo: 'LF-2026-00001', tenantKey: 'acme', subscriptionId: new mongoose.Types.ObjectId(),
-    periodKey: 'x:2026-12-04', period: { start: day('2026-12-04'), end: day('2027-01-04') },
+    periodKey: 'x:2026-12-04', reason: 'start', period: { start: day('2026-12-04'), end: day('2027-01-04') },
     lines: [{ description: 'Growth plan, monthly', quantity: 1, unitPrice: 500, amount: 500 }],
     subtotal: 500, vatRate: 5, vatAmount: 25, total: 525,
     issueDate: day('2026-12-04'), dueDate: day('2026-12-11'),
@@ -157,8 +158,10 @@ describe('SubscriptionInvoice', () => {
     assert.deepEqual(errorsOf(voided), []);
   });
 
-  test('needs a line; cannot be overpaid; due date not before issue', async () => {
+  test('needs a line and a reason; cannot be overpaid; due date not before issue', async () => {
     assert.ok(errorsOf(new Invoice({ ...valid(), lines: [] })).includes('lines'));
+    assert.ok(errorsOf(new Invoice({ ...valid(), reason: undefined })).includes('reason'));
+    assert.ok(errorsOf(new Invoice({ ...valid(), reason: 'whim' })).includes('reason'));
     await assert.rejects(new Invoice({ ...valid(), amountPaid: 600 }).validate(), /more than the invoice total/);
     await assert.rejects(new Invoice({ ...valid(), dueDate: day('2026-12-01') }).validate(), /before issueDate/);
   });
@@ -170,6 +173,7 @@ describe('SubscriptionInvoice', () => {
     });
     assert.deepEqual(errorsOf(inv), []);
     assert.ok(inv.payments[0]._id);
+    assert.deepEqual([inv.payments[0].reversedAt, inv.payments[0].reversedBy, inv.payments[0].reverseReason], [null, null, '']);
     const bad = new Invoice({ ...valid(), payments: [{ amount: 0, method: 'bitcoin', receivedAt: new Date() }] });
     assert.deepEqual(errorsOf(bad).sort(), ['payments.0.amount', 'payments.0.method']);
   });

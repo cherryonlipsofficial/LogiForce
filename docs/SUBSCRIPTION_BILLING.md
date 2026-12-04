@@ -1,6 +1,7 @@
 # Subscription billing — design and implementation plan
 
-Status: **step 1 done** (pure maths, models, permissions); steps 2–4 below are the plan.
+Status: **steps 1–2 done** (maths, models, permissions; billing engine: services, job, PDF, email). Steps 3–4
+below are the plan.
 
 LogiForce sells itself to companies (tenants) on subscription plans. Clients will pick a plan on the future
 website (Logiforce.com); platform staff approve them in the platform console, and the platform invoices each
@@ -108,7 +109,8 @@ cleaning binary floating-point noise first. Schemas refuse amounts with more tha
   (`max(0, active − included) × perDriverPrice × months`, only when non-zero) → `subtotal` → `discountAmount` →
   `taxableAmount` → `vatAmount` (VAT on the amount after discount) → `total`, each rounded.
 - `formatInvoiceNo(prefix, year, seq)`; `monthlyValue(subscription, activeDrivers)` (per month, after discount,
-  before VAT; for MRR figures).
+  before VAT; for MRR figures); `formatDay` ("04 Dec 2026") and `formatAmount` ("12,345.60", locale-independent)
+  for the PDF and emails.
 
 ### 3.3 Subscription lifecycle
 
@@ -297,6 +299,7 @@ pieces (billing contact, actor, money validator, status lists) are in `models/bi
 | `reason`, `supersedes` | `start` / `renewal` / `trial_end` / `plan_change`; replaced invoice — *step 2* |
 | `seller` | snapshot of settings: name, address, TRN, email, phone, bank details |
 | `billTo` | `{ companyName, name, email, phone, address, trn }` |
+| `footer` | snapshot of settings' `invoiceFooter` — *step 2* |
 | `lines[]` | `{ description, quantity, unitPrice, amount }` |
 | `activeDrivers`, `subtotal`, `discountPercent`, `discountAmount`, `vatRate`, `vatAmount`, `total`, `amountPaid` | |
 | `status` | `open` / `paid` / `void` |
@@ -437,7 +440,7 @@ Each step ends green (`cd server && npm test`) and is committed separately.
 | `server/src/config/platformPermissions.js` | The six keys (§6). Support role unchanged. |
 | `server/test/billingMath.test.js`, `billingModels.test.js` | **new.** |
 
-### Step 2 — Billing engine (services, job, PDF, email; no routes)
+### Step 2 — Billing engine (services, job, PDF, email; no routes) ✅
 
 All new code in `server/src/platform/billing/`.
 
@@ -446,22 +449,24 @@ All new code in `server/src/platform/billing/`.
 | `schemaCheck.js` | **new.** Validates and casts input with the real schemas on a never-opened connection, so services and their fake-DB tests share one set of rules. |
 | `billingSettings.service.js` | **new.** `getBillingSettings()` (defaults merged), `updateBillingSettings()` (validated, audited), `assertCanIssue()`. |
 | `billingPlans.service.js` | **new.** `listPlans`, `getPlan`, `createPlan`, `updatePlan`, `setPlanActive`, `listPublicPlans`. |
-| `billingInvoices.service.js` | **new.** `countActiveDrivers`, `allocateInvoiceNo`, `issueInvoice`, `voidInvoice`, `emailInvoice`, `isOverdue`. |
+| `billingInvoices.service.js` | **new.** `countActiveDrivers`, `allocateInvoiceNo`, `issueInvoice`, `voidInvoice`, `emailInvoice`, `invoicePdf`, `currentPeriodInvoice`. |
 | `billingPayments.service.js` | **new.** `recordPayment`, `reversePayment`. |
-| `billingDunning.js` | **new.** `refreshDunning(subscription, now)` (§4.5). |
+| `billingDunning.js` | **new.** `refreshDunning(subscription, now)` (§4.5), `isOverdue`, `isPastGrace`, `BILLING_ACTOR` (`system:billing`). |
 | `billingSubscriptions.service.js` | **new.** Lock helpers, `startSubscription`, `updateSubscription`, `changePlan`, `clearPendingChange`, `cancelSubscription`, `undoCancel`, `syncSubscription` (the job's per-subscription step). |
 | `billingInvoicePdf.js` | **new.** §9. |
 | `billingEmails.js` | **new.** Invoice email (PDF attached), auto-suspend notice to `notifyEmail`. |
 | `billingJobs.js` | **new.** `runBillingCycle(now)` (§4.3). |
 | `models/TenantSubscription.js` | `lock`, `rebillInvoiceId`. |
-| `models/SubscriptionInvoice.js` | `reason`, `supersedes`; payment `reversedAt`, `reversedBy`, `reverseReason`. |
+| `models/SubscriptionInvoice.js` | `reason`, `supersedes`, `footer`; payment `reversedAt`, `reversedBy`, `reverseReason`. |
+| `billingMath.js` | `formatDay`, `formatAmount`. |
 | `server/src/utils/email.js` | `sendMail` passes optional `attachments` to Resend (dev-log prints their names). |
 | `server/src/platform/services/tenantAdmin.service.js` | `setTenantStatus` clears `suspendedForNonPayment`. Nothing else. |
-| `server/test/helpers/fakeDb.js` | Backwards-compatible: `$unset`, `$push`, `$exists`, `findOneAndUpdate` upsert, partial unique fields, unique checks on update. |
+| `server/test/helpers/fakeDb.js` | Backwards-compatible: `$unset`, `$push`, `$exists`, `$and`, `findOneAndUpdate` upsert, partial unique fields, unique checks on update. |
+| `server/test/helpers/billingFixture.js` | **new.** Fake platform models, company databases holding drivers, stubbed mailer, helpers. |
 | `server/test/billingSubscriptions.test.js` | **new.** Settings and plans; start with / without trial; refusals; change at renewal / now (void + reissue, same period, supersedes); refused with a payment; cancel / undo / immediate (+ void). |
 | `server/test/billingCycle.test.js` | **new.** Issued on day one; trial end → first invoice; month-end renewals; two concurrent runs → one invoice, one number; suspended company skipped, then not backfilled; pending change and scheduled cancel at renewal; crash recovery; no subscriptions → no company DB opened; disabled flag. |
 | `server/test/billingPayments.test.js` | **new.** Partial / full / overpay; reversal reopens; void refused with payment; numbering per year; past_due ↔ active; auto-suspend off by default; on → suspends after grace; reactivates only when billing suspended; staff status change clears the flag. |
-| `server/test/billingInvoicePdf.test.js` | **new.** `%PDF`, deterministic, email attaches it, email failure recorded. |
+| `server/test/billingInvoicePdf.test.js` | **new.** The PDF's text (seller, buyer, lines, totals, words, bank), deterministic, stamps; email attaches it; failure recorded, resend. |
 
 ### Step 3 — Sign-ups, routes and wiring
 

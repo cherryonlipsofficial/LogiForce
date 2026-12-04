@@ -12,6 +12,8 @@ const INVOICE_PREFIX_PATTERN = /^[A-Z][A-Z0-9]{0,9}$/;
 
 const SUBSCRIPTION_STATUSES = Object.freeze(['trialing', 'active', 'past_due', 'cancelled']);
 const INVOICE_STATUSES = Object.freeze(['open', 'paid', 'void']);
+const INVOICE_REASONS = Object.freeze(['start', 'renewal', 'trial_end', 'plan_change']);
+const LIVE_SUBSCRIPTION_STATUSES = Object.freeze(['trialing', 'active', 'past_due']);
 const PAYMENT_METHODS = Object.freeze(['bank_transfer', 'cheque', 'cash', 'card', 'other']);
 
 /** A money amount: finite, at least 0, at most 2 decimals (null passes; use required to refuse it). */
@@ -74,6 +76,8 @@ module.exports = {
   INVOICE_PREFIX_PATTERN,
   SUBSCRIPTION_STATUSES,
   INVOICE_STATUSES,
+  INVOICE_REASONS,
+  LIVE_SUBSCRIPTION_STATUSES,
   PAYMENT_METHODS,
   isMoney,
   moneyValidator,
