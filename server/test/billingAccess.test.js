@@ -1,7 +1,7 @@
 /**
  * Who can reach the billing routes (docs/SUBSCRIPTION_BILLING.md §6, §7).  npm test
  *
- *   /api/platform/billing/*, /signup-requests/*  401 without a token, 403 for
+ *   /api/platform/billing/* (sign-ups included), /signup-requests/*  401 without a token, 403 for
  *       Client Support (defaults unchanged), 403 for a role without the route's
  *       permission, allowed with exactly that permission
  *   /api/platform/public/*  404 without SIGNUP_API_KEY, 401 with a wrong key
@@ -260,6 +260,30 @@ const ROUTES = [
   },
   { method: 'GET', path: () => '/platform/billing/settings', perms: ['platform.billing.view'] },
   { method: 'PATCH', path: () => '/platform/billing/settings', perms: ['platform.billing.settings'], body: () => ({ invoiceFooter: 'Thank you.' }) },
+  {
+    method: 'GET',
+    path: () => '/platform/billing/signups?status=pending',
+    perms: ['platform.billing.view'],
+    check: (res) => assert.deepEqual(res.body.signups.map((s) => s.requestId), ['web-1']),
+  },
+  {
+    method: 'POST',
+    path: () => `/platform/billing/signups/${ctx.signupId}/approve`,
+    perms: ['platform.signups.review', 'platform.tenants.create'],
+    body: () => ({ discountPercent: 5 }),
+    check: (res) => {
+      assert.equal(res.body.tenantKey, 'gamma');
+      assert.equal(res.body.subscription.discountPercent, 5);
+      assert.equal(res.body.subscription.lock, undefined);
+    },
+  },
+  {
+    method: 'POST',
+    path: () => `/platform/billing/signups/${ctx.signupId}/reject`,
+    perms: ['platform.signups.review'],
+    body: () => ({ reason: 'Duplicate' }),
+    check: (res) => assert.equal(res.body.request.status, 'rejected'),
+  },
   { method: 'GET', path: () => '/platform/signup-requests?status=pending', perms: ['platform.signups.review'] },
   { method: 'GET', path: () => `/platform/signup-requests/${ctx.signupId}`, perms: ['platform.signups.review'] },
   { method: 'POST', path: () => `/platform/signup-requests/${ctx.signupId}/reject`, perms: ['platform.signups.review'], body: () => ({ reason: 'Duplicate' }) },

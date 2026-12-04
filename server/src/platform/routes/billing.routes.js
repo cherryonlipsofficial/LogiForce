@@ -1,8 +1,10 @@
 /**
  * /api/platform/billing — plans, subscriptions, invoices, payments and billing
- * settings (docs/SUBSCRIPTION_BILLING.md §7.1). Mounted behind protectPlatform;
- * every route checks a platform.billing.* permission. Every change is written
- * to the platform audit log by the service it calls.
+ * settings, and the website's sign-ups (docs/SUBSCRIPTION_BILLING.md §7.1,
+ * §4.8). Mounted behind protectPlatform; every route checks a platform.billing.*
+ * permission, except approving / rejecting a sign-up (platform.signups.review,
+ * and platform.tenants.create to approve). Every change is written to the
+ * platform audit log by the service it calls.
  */
 const express = require('express');
 const plans = require('../billing/billingPlans.service');
@@ -11,6 +13,7 @@ const invoices = require('../billing/billingInvoices.service');
 const payments = require('../billing/billingPayments.service');
 const settings = require('../billing/billingSettings.service');
 const billingJob = require('../billing/billingJob');
+const signups = require('../billing/signups.service');
 const { assertKnownFields } = require('../billing/schemaCheck');
 const { requirePlatformPermission } = require('../middleware/protectPlatform');
 const { conflict } = require('../errors');
@@ -23,6 +26,9 @@ const canManagePlans = requirePlatformPermission('platform.billing.manage_plans'
 const canManageSubscriptions = requirePlatformPermission('platform.billing.manage_subscriptions');
 const canRecordPayments = requirePlatformPermission('platform.billing.record_payments');
 const canEditSettings = requirePlatformPermission('platform.billing.settings');
+const canReviewSignups = requirePlatformPermission('platform.signups.review');
+// Approving a sign-up provisions its company.
+const canApproveSignups = [canReviewSignups, requirePlatformPermission('platform.tenants.create')];
 // Giving a company its plan's modules and user limit is a company edit too:
 // it needs what PATCH /api/platform/tenants/:key needs for those fields.
 const canApplyPlanAccess = [
@@ -240,5 +246,21 @@ router.get('/settings', canView, async (req, res) => send(res, { settings: await
 router.patch('/settings', canEditSettings, async (req, res) => {
   send(res, await settings.updateBillingSettings({ body: req.body || {}, actor: actorOf(req), req }));
 });
+
+// ── Website sign-ups (from /api/public/signups; §4.8) ──
+
+// GET /billing/signups?status= — newest first
+router.get('/signups', canView, async (req, res) => send(res, await signups.listSignups(req.query)));
+
+// POST /billing/signups/:id/approve — { key?, companyName?, adminName?, adminEmail?, planKey?, billingCycle?,
+//   trialDays?, discountPercent?, enabledModules?, roleTemplateKeys? }: provision, then subscribe. Safe to retry.
+router.post('/signups/:id/approve', ...canApproveSignups, async (req, res) => send(res, await signups.approveSignup({
+  id: req.params.id, overrides: req.body || {}, actor: actorOf(req), req,
+})));
+
+// POST /billing/signups/:id/reject — { reason }
+router.post('/signups/:id/reject', canReviewSignups, async (req, res) => send(res, await signups.rejectSignup({
+  id: req.params.id, reason: req.body?.reason, actor: actorOf(req), req,
+})));
 
 module.exports = router;

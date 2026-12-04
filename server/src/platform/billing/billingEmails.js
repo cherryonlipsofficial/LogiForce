@@ -102,6 +102,7 @@ const sendSignupNotice = async ({ to, request }) => {
     `Admin: ${request.admin?.name || ''} <${request.admin?.email || ''}>`,
     request.contact?.phone ? `Phone: ${request.contact.phone}` : null,
     `Plan: ${request.planKey}, ${request.billingCycle}`,
+    request.message ? `Message: ${request.message}` : null,
   ].filter(Boolean);
   const text = [
     `${company} asked for LogiForce on the website.`,

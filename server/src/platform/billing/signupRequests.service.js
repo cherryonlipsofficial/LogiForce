@@ -131,6 +131,71 @@ const objectOrEmpty = (errors, field, value, allowed) => {
 };
 
 /**
+ * Add to `errors` when `data.billingCycle` isn't a cycle, or `data.planKey`
+ * isn't an active, public plan offering it.
+ */
+const checkPlanOffered = async (errors, data) => {
+  const { SubscriptionPlan } = platformModels.getPlatformModels();
+  if (data.billingCycle && !BILLING_CYCLES.includes(data.billingCycle)) {
+    errors.billingCycle = `billingCycle must be one of ${BILLING_CYCLES.join(', ')}`;
+  }
+  if (data.planKey && !errors.planKey) {
+    const plan = await SubscriptionPlan.findOne({ key: data.planKey, isActive: true, isPublic: true }).lean();
+    if (!plan) errors.planKey = `No plan "${data.planKey}" is offered`;
+    else if (!errors.billingCycle && !offeredCycles(plan).includes(data.billingCycle)) {
+      errors.billingCycle = `Plan "${plan.key}" is not offered ${data.billingCycle}`;
+    }
+  }
+};
+
+/**
+ * Store a new, already validated request: schema rules, the desired key still
+ * free (409 KEY_UNAVAILABLE), audited `signup.create`, notifyEmail told (best
+ * effort). A requestId already stored returns that request instead.
+ *
+ * @returns {Promise<{ request: object, created: boolean }>}
+ */
+const storeRequest = async (data, req) => {
+  const { SignupRequest } = platformModels.getPlatformModels();
+  const checked = await checkDoc('SignupRequest', data); // emails and the rest of the schema rules, defaults filled
+
+  if (data.company.desiredKey) {
+    const availability = await keyAvailability(data.company.desiredKey);
+    if (!availability.available) {
+      throw conflict('KEY_UNAVAILABLE', availability.message, { reason: availability.reason, key: availability.key });
+    }
+  }
+
+  let request;
+  try {
+    const created = await SignupRequest.create(checked);
+    request = typeof created.toObject === 'function' ? created.toObject() : created;
+  } catch (err) {
+    if (err?.code === 11000) {
+      const raced = await SignupRequest.findOne({ requestId: data.requestId }).lean();
+      if (raced) return { request: raced, created: false };
+    }
+    throw err;
+  }
+
+  await audit(request, 'signup.create', {
+    actor: WEBSITE_ACTOR,
+    req,
+    after: pick(request, ['company', 'admin', 'contact', 'planKey', 'billingCycle', 'billingContact']),
+  });
+
+  const settings = await getBillingSettings();
+  if (settings.notifyEmail) {
+    try {
+      await billingEmails.sendSignupNotice({ to: settings.notifyEmail, request });
+    } catch (err) {
+      logger.error(`[Billing] Sign-up notice for ${request.requestId} not sent: ${err?.message}`);
+    }
+  }
+  return { request, created: true };
+};
+
+/**
  * A company asks for LogiForce. Idempotent on requestId: posting the same
  * requestId again returns the request already stored, whatever else it holds.
  *
@@ -138,7 +203,7 @@ const objectOrEmpty = (errors, field, value, allowed) => {
  * @returns {Promise<{ request: { id, status }, created: boolean }>}
  */
 const createFromWebsite = async ({ body = {}, req } = {}) => {
-  const { SignupRequest, SubscriptionPlan } = platformModels.getPlatformModels();
+  const { SignupRequest } = platformModels.getPlatformModels();
   if (!isObject(body)) throw badRequest('The request body must be an object');
   assertKnownFields(body, ['requestId', 'company', 'admin', 'contact', 'planKey', 'billingCycle', 'billingContact'], 'sign-up request');
 
@@ -174,54 +239,11 @@ const createFromWebsite = async ({ body = {}, req } = {}) => {
     },
   };
   if (data.billingContact.email) data.billingContact.email = normalizeEmail(data.billingContact.email);
-  if (data.billingCycle && !BILLING_CYCLES.includes(data.billingCycle)) {
-    errors.billingCycle = `billingCycle must be one of ${BILLING_CYCLES.join(', ')}`;
-  }
-  if (data.planKey && !errors.planKey) {
-    const plan = await SubscriptionPlan.findOne({ key: data.planKey, isActive: true, isPublic: true }).lean();
-    if (!plan) errors.planKey = `No plan "${data.planKey}" is offered`;
-    else if (!errors.billingCycle && !offeredCycles(plan).includes(data.billingCycle)) {
-      errors.billingCycle = `Plan "${plan.key}" is not offered ${data.billingCycle}`;
-    }
-  }
+  await checkPlanOffered(errors, data);
   if (Object.keys(errors).length) throw badRequest(`Invalid sign-up request: ${Object.values(errors).join('; ')}`, errors);
 
-  const checked = await checkDoc('SignupRequest', data); // emails and the rest of the schema rules, defaults filled
-
-  if (data.company.desiredKey) {
-    const availability = await keyAvailability(data.company.desiredKey);
-    if (!availability.available) {
-      throw conflict('KEY_UNAVAILABLE', availability.message, { reason: availability.reason, key: availability.key });
-    }
-  }
-
-  let request;
-  try {
-    const created = await SignupRequest.create(checked);
-    request = typeof created.toObject === 'function' ? created.toObject() : created;
-  } catch (err) {
-    if (err?.code === 11000) {
-      const raced = await SignupRequest.findOne({ requestId }).lean();
-      if (raced) return { request: websiteView(raced), created: false };
-    }
-    throw err;
-  }
-
-  await audit(request, 'signup.create', {
-    actor: WEBSITE_ACTOR,
-    req,
-    after: pick(request, ['company', 'admin', 'contact', 'planKey', 'billingCycle', 'billingContact']),
-  });
-
-  const settings = await getBillingSettings();
-  if (settings.notifyEmail) {
-    try {
-      await billingEmails.sendSignupNotice({ to: settings.notifyEmail, request });
-    } catch (err) {
-      logger.error(`[Billing] Sign-up notice for ${request.requestId} not sent: ${err?.message}`);
-    }
-  }
-  return { request: websiteView(request), created: true };
+  const { request, created } = await storeRequest(data, req);
+  return { request: websiteView(request), created };
 };
 
 // ── Staff: read ──
@@ -381,6 +403,11 @@ const provisionedByUs = async (request, form) => {
     && tenant.createdAt && new Date(tenant.createdAt) >= new Date(since));
 };
 
+const tenantExists = async (key) => {
+  const { Tenant } = platformModels.getPlatformModels();
+  return Boolean(await Tenant.findOne({ key }).select('_id').lean());
+};
+
 /**
  * Approve a request: set up the company and start its subscription. Resumes
  * an earlier attempt that stopped part-way.
@@ -417,9 +444,11 @@ const approveRequest = async ({
 
   let step = 'provision';
   try {
-    // 2. Provision (skipped when an earlier attempt finished it).
+    // 2. Provision. Skipped when an earlier attempt set up the company: the
+    //    request already names it (tenantKey, saved as soon as provisioning
+    //    returned) and it still exists, or a crashed attempt created it.
     let provisioned = null;
-    if (!claimed.provisionedAt) {
+    if (!(claimed.tenantKey && await tenantExists(claimed.tenantKey))) {
       if (!(await provisionedByUs(claimed, form))) {
         provisioned = await provisioning.provisionTenant({
           body: {
@@ -513,6 +542,13 @@ const approveRequest = async ({
 module.exports = {
   APPROVAL_LOCK_MS,
   WEBSITE_ACTOR,
+  OPEN_STATUSES,
+  CONTACT_FIELDS,
+  normaliseKey,
+  limitedText,
+  findRequestOr404,
+  checkPlanOffered,
+  storeRequest,
   keyAvailability,
   createFromWebsite,
   listRequests,

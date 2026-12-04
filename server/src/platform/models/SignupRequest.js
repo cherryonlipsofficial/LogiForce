@@ -49,6 +49,8 @@ const signupRequestSchema = new Schema(
     planKey: { type: String, required: [true, 'planKey is required'], match: PLAN_KEY_PATTERN },
     billingCycle: { type: String, enum: BILLING_CYCLES, required: [true, 'billingCycle is required'] },
     billingContact: { type: billingContactSchema, default: () => ({}) },
+    // Free text from the website's sign-up form (/api/public/signups).
+    message: { type: String, trim: true, maxlength: [2000, 'message is too long'], default: '' },
 
     source: {
       ip: { type: String, default: '' },

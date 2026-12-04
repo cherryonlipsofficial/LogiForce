@@ -1,6 +1,7 @@
 /**
- * Rate limits for the public platform routes: sign-in, set-password and the
- * website's sign-up routes.
+ * Rate limits for the public platform routes: sign-in, set-password, the
+ * website's server-to-server sign-up routes, and /api/public (the website's
+ * visitors' browsers).
  *
  * They key on req.ip, which is the real client IP only because server.js sets
  * app.set('trust proxy', 1) (one proxy in front: Render, or nginx in
@@ -47,6 +48,20 @@ const setPasswordLimiter = rateLimit({ ...base, limit: 10 });
 // IP): 300 per 15 min per IP, which still makes guessing X-Signup-Key useless.
 const publicSignupLimiter = rateLimit({ ...base, limit: 300 });
 
+/**
+ * /api/public/* (Logiforce.com visitors' browsers call it directly, so the IP
+ * is the visitor's). A fresh set, with its own in-memory counters, for each
+ * router built by platform/public.routes.js.
+ */
+const createPublicApiLimiters = () => ({
+  // GET /api/public/plans: 60 per minute per IP.
+  plans: rateLimit({ ...base, windowMs: 60 * 1000, limit: 60 }),
+  // GET /api/public/signups/key-available: 30 per minute per IP.
+  keyCheck: rateLimit({ ...base, windowMs: 60 * 1000, limit: 30 }),
+  // POST /api/public/signups: 5 per hour per IP.
+  signups: rateLimit({ ...base, windowMs: 60 * 60 * 1000, limit: 5 }),
+});
+
 module.exports = {
-  loginIpLimiter, loginIpEmailLimiter, otpLimiter, setPasswordLimiter, publicSignupLimiter,
+  loginIpLimiter, loginIpEmailLimiter, otpLimiter, setPasswordLimiter, publicSignupLimiter, createPublicApiLimiters,
 };
