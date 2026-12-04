@@ -236,17 +236,18 @@ Every route below the auth routes needs a platform token and the permission show
 | POST, PATCH, DELETE | /roles[/:key] | Create, edit, delete a platform role | `platform.roles.manage` |
 | GET | /audit-logs, /audit-logs/actions | Paged; filters `action`, `targetType`, `targetKey`, `tenantKey`, `actor`, `from`, `to` | `platform.audit.view` |
 | GET | /meta | Modules and the company permission catalogue | `platform.tenants.view` or `platform.role_templates.view` |
-| GET | /billing/summary | Headline figures (placeholders for now: every figure `null`) | `platform.billing.view` |
+| GET | /billing/summary | Subscriptions by status; MRR, outstanding and overdue balances by currency; sign-ups waiting | `platform.billing.view` |
 | GET | /billing/plans | Every plan with its `subscriberCount`, and the modules a plan can include | `platform.billing.view` |
 | POST, PATCH | /billing/plans, /billing/plans/:key | Create / edit a plan | `platform.billing.manage_plans` |
 | POST | /billing/plans/:key/activate, /deactivate | | `platform.billing.manage_plans` |
 | GET | /billing/subscriptions, /billing/subscriptions/:tenantKey | List (`?status=&search=`); one with its invoices and balance | `platform.billing.view` |
-| POST | /billing/subscriptions | `{ tenantKey, planKey, billingCycle, trialDays?, discountPercent?, billingContact?, notes? }` | `platform.billing.manage_subscriptions` |
+| POST | /billing/subscriptions | `{ tenantKey, planKey, billingCycle, trialDays?, discountPercent?, billingContact?, notes?, applyPlanAccess? }` | `platform.billing.manage_subscriptions` (`applyPlanAccess: true` also needs `platform.tenants.manage_modules` and `platform.tenants.edit`) |
 | PATCH | /billing/subscriptions/:tenantKey | `{ billingContact?, discountPercent?, notes? }` | `platform.billing.manage_subscriptions` |
 | POST | /billing/subscriptions/:tenantKey/change-plan | `{ planKey, billingCycle, when: 'renewal' \| 'now' }` | `platform.billing.manage_subscriptions` |
 | DELETE | /billing/subscriptions/:tenantKey/pending-change | Drop a scheduled plan change | `platform.billing.manage_subscriptions` |
 | POST | /billing/subscriptions/:tenantKey/cancel, /undo-cancel | `{ when: 'period_end' \| 'now', reason?, voidCurrentInvoice? }` | `platform.billing.manage_subscriptions` |
-| GET | /billing/invoices, /billing/invoices/:id, /billing/invoices/:id/pdf | List (`?tenantKey=&status=&overdue=&page=`, 50 a page), detail, PDF | `platform.billing.view` |
+| POST | /billing/subscriptions/:tenantKey/issue-invoice | Issue the current period's invoice now (or return the live one): `{ invoice, created }` | `platform.billing.manage_subscriptions` |
+| GET | /billing/invoices, /billing/invoices/:id, /billing/invoices/:id/pdf | List (`?tenantKey=&status=open\|paid\|void\|overdue\|unpaid&overdue=&search=&from=&to=&page=`, 50 a page), detail, PDF | `platform.billing.view` |
 | POST | /billing/invoices/:id/void, /billing/invoices/:id/email | `{ reason }`; send it again | `platform.billing.manage_subscriptions` |
 | POST | /billing/invoices/:id/payments, /payments/:paymentId/reverse | `{ amount, method, receivedAt, reference?, note? }`; `{ reason }` | `platform.billing.record_payments` |
 | GET, PATCH | /billing/settings | Seller, bank, VAT, terms, prefix, emails, auto-suspend | `platform.billing.view` / `platform.billing.settings` |

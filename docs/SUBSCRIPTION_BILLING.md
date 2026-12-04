@@ -1,7 +1,7 @@
 # Subscription billing — design and implementation plan
 
-Status: **steps 1–4 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
-routes and wiring; console and company UI).
+Status: **steps 1–5 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
+routes and wiring; console and company UI; billing operations: summary, manual issue, plan access, invoice filters).
 
 LogiForce sells itself to companies (tenants) on subscription plans. Clients will pick a plan on the future
 website (Logiforce.com); platform staff approve them in the platform console, and the platform invoices each
@@ -270,6 +270,29 @@ Reject (`signup.reject`) is refused once the request is decided (`409 SIGNUP_DEC
 up for it (`409 SIGNUP_PROVISIONED`). `GET /signup-requests/:id` returns `{ request, form }`: the form of the last
 attempt, or the pre-filled one (roles: every non-retired role template).
 
+### 4.7 Billing operations (step 5)
+
+- **Driver count only when it changes the price.** `issueInvoice` opens the company database (through
+  `module.exports.countActiveDrivers`, so tests can stub it) only when the subscription's `perDriverPrice > 0`.
+  Otherwise the invoice stores `activeDrivers: null` and its PDF prints no driver count. The company must still be
+  `active` to be invoiced.
+- **Plan access on start** (`applyPlanAccess: true`, off by default): once every check has passed and before the
+  subscription is written, the company gets the plan's `modules` and `limits.maxUsers` through
+  `tenantAdmin.updateTenant` (audited `tenant.update`, roles re-synced as for any module change). A refusal there
+  writes nothing. The route also asks for `platform.tenants.manage_modules` and `platform.tenants.edit`.
+- **Issue the current invoice now** (`issueCurrentInvoice`), under the lock: returns the period's live invoice if
+  there is one (`created: false`, no number taken); otherwise issues it (audited `invoice.issue` with the staff
+  actor) and sets `nextBillingAt` to the period end. For a first invoice that failed, or a period voided by
+  mistake (§2.7 otherwise waives it). Refused while trialing (`SUBSCRIPTION_TRIALING`), once cancelled, for a
+  company that isn't active, or once the period is over (`PERIOD_ENDED`: the job renews first).
+- **Summary** (`billingSummary`), platform collections only (no company database): subscriptions per status and
+  `live`; `monthlyRecurring` per currency `{ amount, count }` over `active` + `past_due` (`monthlyValue`, with the
+  driver count of each one's latest invoice); `outstanding` and `overdue` balances of open invoices per currency;
+  `pendingSignups` (`pending` + `approving`).
+- **Invoice filters**: `status` also takes `overdue` (open, past due) and `unpaid` (open, nothing paid yet);
+  `search` (invoice number, company key, bill-to company / name / email; literal text); `from` / `to` on the issue
+  date, whole UTC days, both inclusive.
+
 ## 5. Data model (platform DB only, via `platform/models/index.js`)
 
 Collection names are pinned. Never registered with `mongoose.model()` and never in the tenant registry. Shared
@@ -371,19 +394,20 @@ Platform Owner gets them all automatically. Client Support's defaults are unchan
 
 | Method | Endpoint | Permission |
 |---|---|---|
-| GET | `/billing/summary` (placeholders for now: every figure `null`) | `billing.view` |
+| GET | `/billing/summary` (§4.7) | `billing.view` |
 | GET | `/billing/plans` (each with `subscriberCount`: trialing, active or past-due companies on it) | `billing.view` |
 | POST, PATCH | `/billing/plans`, `/billing/plans/:key` | `billing.manage_plans` |
 | POST | `/billing/plans/:key/activate`, `/deactivate` | `billing.manage_plans` |
 | GET | `/billing/subscriptions?status=&search=` (each with `tenant { key, name, status }`) | `billing.view` |
 | GET | `/billing/subscriptions/:tenantKey` (with `tenant`, `invoices`, `balance`) | `billing.view` |
-| POST | `/billing/subscriptions` `{ tenantKey, planKey, billingCycle, trialDays?, discountPercent?, billingContact?, notes? }` | `billing.manage_subscriptions` |
+| POST | `/billing/subscriptions` `{ tenantKey, planKey, billingCycle, trialDays?, discountPercent?, billingContact?, notes?, applyPlanAccess? }` | `billing.manage_subscriptions` (`applyPlanAccess: true` also `platform.tenants.manage_modules` + `platform.tenants.edit`) |
 | PATCH | `/billing/subscriptions/:tenantKey` `{ billingContact?, discountPercent?, notes? }` | `billing.manage_subscriptions` |
 | POST | `/billing/subscriptions/:tenantKey/change-plan` `{ planKey, billingCycle, when: 'renewal'\|'now' }` | `billing.manage_subscriptions` |
 | DELETE | `/billing/subscriptions/:tenantKey/pending-change` | `billing.manage_subscriptions` |
 | POST | `/billing/subscriptions/:tenantKey/cancel` `{ when: 'period_end'\|'now', reason?, voidCurrentInvoice? }` | `billing.manage_subscriptions` |
 | POST | `/billing/subscriptions/:tenantKey/undo-cancel` | `billing.manage_subscriptions` |
-| GET | `/billing/invoices?tenantKey=&status=&overdue=&page=` (50 a page: `{ invoices, page, pageSize, total }`) | `billing.view` |
+| POST | `/billing/subscriptions/:tenantKey/issue-invoice` (§4.7; `{ invoice, created }`, 201 when issued) | `billing.manage_subscriptions` |
+| GET | `/billing/invoices?tenantKey=&status=&overdue=&search=&from=&to=&page=` (§4.7; 50 a page: `{ invoices, page, pageSize, total }`) | `billing.view` |
 | GET | `/billing/invoices/:id`, `/billing/invoices/:id/pdf` | `billing.view` |
 | POST | `/billing/invoices/:id/void` `{ reason }` | `billing.manage_subscriptions` |
 | POST | `/billing/invoices/:id/email` | `billing.manage_subscriptions` |
@@ -397,7 +421,7 @@ Errors use the existing `{ success: false, message, code }` shape via `PlatformR
 (`409 SUBSCRIPTION_EXISTS`, `409 TENANT_NOT_ACTIVE`, `409 PLAN_INACTIVE`, `409 PLAN_CYCLE_NOT_OFFERED`,
 `409 INVOICE_HAS_PAYMENT`, `409 INVOICE_NOT_OPEN`, `409 OVERPAYMENT`, `409 CHANGE_AT_RENEWAL`,
 `409 SUBSCRIPTION_BUSY`, `409 BILLING_NOT_CONFIGURED`, `409 SIGNUP_DECIDED`, `409 SIGNUP_APPROVAL_IN_PROGRESS`,
-`409 SIGNUP_KEY_FIXED`, `409 SIGNUP_PROVISIONED`, …). A subscription in a response never shows the job's `lock`.
+`409 SIGNUP_KEY_FIXED`, `409 SIGNUP_PROVISIONED`, `409 SUBSCRIPTION_TRIALING`, `409 PERIOD_ENDED`, …). A subscription in a response never shows the job's `lock`.
 
 ### 7.2 Website (`/api/platform/public`, `X-Signup-Key`) — see §4.6
 
@@ -515,6 +539,17 @@ All new code in `server/src/platform/billing/`.
 | `client/src/platform/PlatformApp.jsx`, `pages/CompanyDetail.jsx` | Routes; the Subscription card (with `platform.billing.view`, not while provisioning). |
 | `client/src/api/billingApi.js`, `client/src/components/settings/SubscriptionPanel.jsx`, `client/src/pages/Settings/Settings.jsx` | **new** read-only company panel under Settings (`settings.manage`): plan, price, period, balance, notices, invoices as PDFs. Renders nothing when `subscription` is `null`. |
 | `README.md` | Billing section, permission rows, API tables, env vars, `platform:seed` note. |
+
+### Step 5 — Billing operations ✅
+
+| File | Change |
+|---|---|
+| `server/src/platform/billing/billingInvoices.service.js` | Drivers counted only for per-driver pricing, via `module.exports`; `issueInvoice` takes `actor` / `req`; `listInvoices` `status: overdue \| unpaid`, `search`, `from` / `to` (§4.7). |
+| `server/src/platform/billing/billingSubscriptions.service.js` | `startSubscription({ applyPlanAccess })`, `issueCurrentInvoice`, `billingSummary` (§4.7). |
+| `server/src/platform/billing/billingInvoicePdf.js` | No "Active drivers" line when they weren't counted. |
+| `server/src/platform/routes/billing.routes.js` | Real `/summary`; `POST /subscriptions/:tenantKey/issue-invoice`; `applyPlanAccess` with its extra permissions; the new invoice filters. |
+| `server/test/billingOperations.test.js`, `helpers/pdfText.js` | **new.** Stubbed / skipped driver count; plan access (applied, off, refused writes nothing); manual issue (existing, after void, after a failed start, refusals); summary; invoice filters. `billingAccess.test.js` covers the new routes and permissions. |
+| `README.md` | API rows. |
 
 ### Explicitly not touched
 

@@ -5,7 +5,7 @@
  *   voidInvoice        POST /api/platform/billing/invoices/:id/void
  *   emailInvoice       POST /api/platform/billing/invoices/:id/email
  *   invoicePdf         GET  /api/platform/billing/invoices/:id/pdf
- *   listInvoices       GET  /api/platform/billing/invoices
+ *   listInvoices       GET  /api/platform/billing/invoices  (status, overdue, tenantKey, search, from/to, page)
  *   getInvoice         GET  /api/platform/billing/invoices/:id
  *   companyInvoicePdf  GET  /api/billing/invoices/:id/pdf  (the company's own only)
  *
@@ -33,11 +33,19 @@ const { notFound, badRequest, conflict } = require('../errors');
 const actorRef = (actor) => ({ userId: actor?.userId ?? null, email: actor?.email || '' });
 const sameDay = (a, b) => Boolean(a && b) && startOfUtcDay(a).getTime() === startOfUtcDay(b).getTime();
 
-/** Active drivers in the company's own database. Opens it only for an active company. */
-const countActiveDrivers = async (tenant) => {
+const assertTenantActive = (tenant) => {
   if (tenant?.status !== 'active') {
     throw conflict('TENANT_NOT_ACTIVE', `"${tenant?.key}" is ${tenant?.status || 'missing'}; only an active company is billed.`);
   }
+};
+
+/**
+ * Active drivers in the company's own database. Opens it only for an active
+ * company. issueInvoice calls it through module.exports (tests stub it), and
+ * only when the subscription charges per driver.
+ */
+const countActiveDrivers = async (tenant) => {
+  assertTenantActive(tenant);
   const conn = await connectionManager.getConnectionForTenant(mapTenantRecord(tenant));
   const Driver = getModelForConnection(conn, 'Driver');
   return Driver.countDocuments({ status: 'active' });
@@ -103,10 +111,13 @@ const deliverInvoice = async (invoice, now = new Date()) => {
  * servers don't both take a number; the unique periodKey is the final guard.
  *
  * @param {object} sub  TenantSubscription (lean)
- * @param {{ now?: Date, reason?: string, supersedes?: object }} [options]
+ * @param {{ now?: Date, reason?: string, supersedes?: object, actor?: object, req?: object }} [options]
+ *        actor: who asked (staff for a manual issue; the billing job by default)
  * @returns {Promise<{ invoice: object, created: boolean }>}
  */
-const issueInvoice = async (sub, { now = new Date(), reason, supersedes = null } = {}) => {
+const issueInvoice = async (sub, {
+  now = new Date(), reason, supersedes = null, actor = BILLING_ACTOR, req,
+} = {}) => {
   const { SubscriptionInvoice, Tenant, PlatformAuditLog } = platformModels.getPlatformModels();
   const periodKey = periodKeyFor(sub._id, sub.currentPeriodStart);
   const existing = await SubscriptionInvoice.findOne({ periodKey }).lean();
@@ -116,13 +127,17 @@ const issueInvoice = async (sub, { now = new Date(), reason, supersedes = null }
   assertCanIssue(settings);
   const tenant = await Tenant.findOne({ key: sub.tenantKey }).lean();
   if (!tenant) throw notFound(`No company with key "${sub.tenantKey}"`);
-  const activeDrivers = await countActiveDrivers(tenant);
+  assertTenantActive(tenant);
+  // The company database is opened only when drivers change the price; otherwise
+  // the invoice records no count (null) and prints none.
+  const perDriver = (sub.pricing?.perDriverPrice || 0) > 0;
+  const activeDrivers = perDriver ? await module.exports.countActiveDrivers(tenant) : null;
 
   const figures = computeInvoice({
     planName: sub.planName,
     billingCycle: sub.billingCycle,
     pricing: sub.pricing,
-    activeDrivers,
+    activeDrivers: activeDrivers ?? 0,
     discountPercent: sub.discountPercent || 0,
     vatRate: settings.vatRate,
     periodStart: sub.currentPeriodStart,
@@ -180,7 +195,8 @@ const issueInvoice = async (sub, { now = new Date(), reason, supersedes = null }
   }
 
   await PlatformAuditLog.record({
-    actor: BILLING_ACTOR,
+    actor,
+    req,
     action: 'invoice.issue',
     targetType: 'SubscriptionInvoice',
     targetId: invoice._id,
@@ -269,23 +285,59 @@ const currentPeriodInvoice = async (sub) => {
 
 const PAGE_SIZE = 50;
 
+const LIST_STATUSES = Object.freeze([...INVOICE_STATUSES, 'overdue', 'unpaid']);
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** A YYYY-MM-DD (or any date) query value as a UTC day, or a 400. */
+const dayParam = (value, name) => {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) throw badRequest(`${name} must be a date (YYYY-MM-DD)`);
+  return startOfUtcDay(d);
+};
+
 /**
  * Invoices, newest first, 50 a page.
- * @param {{ tenantKey?, status?: 'open'|'paid'|'void', overdue?: boolean|'true', page?, now? }} args
+ *
+ *   status     open | paid | void, or
+ *              overdue (open, today after the due date) |
+ *              unpaid  (open with nothing paid on it yet)
+ *   overdue    true: same as status=overdue (kept for the console's filter)
+ *   tenantKey  one company
+ *   search     invoice number, company key, bill-to company, name or email
+ *   from, to   issue date, whole UTC days, both inclusive
+ *
+ * @param {{ tenantKey?, status?, overdue?: boolean|'true', search?, from?, to?, page?, now? }} args
  */
-const listInvoices = async ({ tenantKey, status, overdue, page, now = new Date() } = {}) => {
+const listInvoices = async ({
+  tenantKey, status, overdue, search, from, to, page, now = new Date(),
+} = {}) => {
   const { SubscriptionInvoice } = platformModels.getPlatformModels();
-  const filter = {};
-  if (typeof tenantKey === 'string' && tenantKey.trim()) filter.tenantKey = tenantKey.trim().toLowerCase();
-  if (status !== undefined && status !== '') {
-    if (!INVOICE_STATUSES.includes(status)) throw badRequest(`status must be one of ${INVOICE_STATUSES.join(', ')}`);
-    filter.status = status;
+  const empty = { invoices: [], page: 1, pageSize: PAGE_SIZE, total: 0 };
+  const and = [];
+  if (typeof tenantKey === 'string' && tenantKey.trim()) and.push({ tenantKey: tenantKey.trim().toLowerCase() });
+
+  const wanted = status === undefined || status === '' ? null : status;
+  if (wanted !== null && !LIST_STATUSES.includes(wanted)) throw badRequest(`status must be one of ${LIST_STATUSES.join(', ')}`);
+  const wantsOverdue = overdue === true || overdue === 'true' || wanted === 'overdue';
+  if (wantsOverdue && wanted && !['open', 'overdue', 'unpaid'].includes(wanted)) return empty;
+  if (wanted && INVOICE_STATUSES.includes(wanted)) and.push({ status: wanted });
+  if (wanted === 'unpaid') and.push({ status: 'open', amountPaid: 0 });
+  if (wantsOverdue) and.push({ status: 'open', dueDate: { $lt: startOfUtcDay(now) } }); // isOverdue: today is after the due date
+
+  const term = typeof search === 'string' ? search.trim().slice(0, 100) : '';
+  if (term) {
+    const re = { $regex: escapeRegex(term), $options: 'i' };
+    and.push({
+      $or: [{ invoiceNo: re }, { tenantKey: re }, { 'billTo.companyName': re }, { 'billTo.name': re }, { 'billTo.email': re }],
+    });
   }
-  if (overdue === true || overdue === 'true') {
-    if (filter.status && filter.status !== 'open') return { invoices: [], page: 1, pageSize: PAGE_SIZE, total: 0 };
-    filter.status = 'open';
-    filter.dueDate = { $lt: startOfUtcDay(now) }; // isOverdue: today is after the due date
-  }
+  const issued = {};
+  if (from !== undefined && from !== '') issued.$gte = dayParam(from, 'from');
+  if (to !== undefined && to !== '') issued.$lt = addDays(dayParam(to, 'to'), 1);
+  if (issued.$gte && issued.$lt && issued.$gte >= issued.$lt) throw badRequest('from must not be after to');
+  if (Object.keys(issued).length) and.push({ issueDate: issued });
+
+  const filter = and.length ? { $and: and } : {};
   const pageNo = Number.isInteger(Number(page)) && Number(page) >= 1 ? Number(page) : 1;
   const [total, invoices] = await Promise.all([
     SubscriptionInvoice.countDocuments(filter),
@@ -311,6 +363,7 @@ const companyInvoicePdf = async (tenantKey, id) => {
 };
 
 module.exports = {
+  LIST_STATUSES,
   countActiveDrivers,
   allocateInvoiceNo,
   invoiceReasonFor,

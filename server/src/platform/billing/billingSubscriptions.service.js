@@ -7,6 +7,8 @@
  *   clearPendingChange  DELETE /api/platform/billing/subscriptions/:tenantKey/pending-change
  *   cancelSubscription  POST   /api/platform/billing/subscriptions/:tenantKey/cancel
  *   undoCancel          POST   /api/platform/billing/subscriptions/:tenantKey/undo-cancel
+ *   issueCurrentInvoice POST   /api/platform/billing/subscriptions/:tenantKey/issue-invoice
+ *   billingSummary      GET    /api/platform/billing/summary
  *   syncSubscription    the billing job's step for one subscription (renew, invoice)
  *   listSubscriptions, getSubscriptionDetail   GET /api/platform/billing/subscriptions[/:tenantKey]
  *   companySubscription GET    /api/billing/subscription (the company app)
@@ -20,7 +22,7 @@ const logger = require('../../utils/logger');
 const platformModels = require('../models');
 const { LIVE_SUBSCRIPTION_STATUSES, SUBSCRIPTION_STATUSES } = require('../models/billingShared');
 const {
-  round2, startOfUtcDay, addDays, periodEndFor, periodLabel, nextPeriod, pricingSnapshot,
+  round2, startOfUtcDay, addDays, periodEndFor, periodLabel, nextPeriod, pricingSnapshot, monthlyValue,
 } = require('./billingMath');
 const { getBillingSettings, assertCanIssue } = require('./billingSettings.service');
 const { findSubscribablePlan } = require('./billingPlans.service');
@@ -29,6 +31,8 @@ const {
   issueInvoice, voidInvoice, currentPeriodInvoice, invoiceReasonFor,
 } = require('./billingInvoices.service');
 const { checkDoc, assertKnownFields, pick } = require('./schemaCheck');
+// Called as tenantAdmin.updateTenant (not destructured) so tests can stub it.
+const tenantAdmin = require('../services/tenantAdmin.service');
 const { notFound, badRequest, conflict } = require('../errors');
 
 const LOCK_MS = 5 * 60 * 1000;
@@ -284,12 +288,18 @@ const syncSubscription = async (subscriptionId, now = new Date()) => {
  * today + trialDays, no invoice. Without: active, first invoice issued now.
  * A cancelled subscription of the company is reused.
  *
- * @returns {Promise<{ subscription, invoice: object|null, invoiceError: string|null }>}
+ * applyPlanAccess: true also gives the company the plan's modules and user
+ * limit (tenantAdmin.updateTenant: audited as tenant.update, roles re-synced),
+ * after every check has passed and before the subscription is written. The
+ * route asks for the tenant permissions this needs.
+ *
+ * @returns {Promise<{ subscription, invoice: object|null, invoiceError: string|null, access: object|null }>}
  */
 const startSubscription = async ({
-  tenantKey, planKey, billingCycle, trialDays, discountPercent = 0, billingContact, notes,
+  tenantKey, planKey, billingCycle, trialDays, discountPercent = 0, billingContact, notes, applyPlanAccess = false,
   actor = BILLING_ACTOR, req, now = new Date(),
 } = {}) => {
+  if (typeof applyPlanAccess !== 'boolean') throw badRequest('applyPlanAccess must be true or false');
   const { TenantSubscription } = platformModels.getPlatformModels();
   const key = normaliseKey(tenantKey);
   if (!key) throw badRequest('tenantKey is required');
@@ -337,6 +347,17 @@ const startSubscription = async ({
     rebillInvoiceId: null,
   });
 
+  let access = null;
+  if (applyPlanAccess) {
+    const applied = await tenantAdmin.updateTenant({
+      key,
+      body: { enabledModules: [...(plan.modules || [])], limits: { maxUsers: plan.limits?.maxUsers ?? null } },
+      actor,
+      req,
+    });
+    access = { changed: applied.changed, roleSync: applied.roleSync ?? null };
+  }
+
   let sub;
   if (existing) {
     sub = await TenantSubscription.findOneAndUpdate(
@@ -366,6 +387,7 @@ const startSubscription = async ({
       status: sub.status,
       period: periodLabel(sub.currentPeriodStart, sub.currentPeriodEnd),
       ...(existing ? { restarted: true } : {}),
+      ...(access ? { planAccessApplied: access.changed } : {}),
     },
   });
 
@@ -381,7 +403,9 @@ const startSubscription = async ({
       logger.error(`[Billing] First invoice for ${key} not issued yet: ${invoiceError}`);
     }
   }
-  return { subscription: await TenantSubscription.findById(sub._id).lean(), invoice, invoiceError };
+  return {
+    subscription: await TenantSubscription.findById(sub._id).lean(), invoice, invoiceError, access,
+  };
 };
 
 /** Change the billing contact, discount (from the next invoice) or notes. */
@@ -592,6 +616,52 @@ const undoCancel = async ({ tenantKey, actor = BILLING_ACTOR, req } = {}) => {
   return { subscription: saved, changed: true };
 };
 
+/**
+ * Issue the current period's invoice now (staff), or return the live one it
+ * already has. For a period whose first invoice failed (e.g. seller details
+ * were missing), or one that was voided by mistake: a voided period is
+ * otherwise waived and never re-billed by the job.
+ * Refused while trialing (nothing is billed until the trial ends) and for a
+ * company that isn't active.
+ *
+ * @returns {Promise<{ subscription, invoice: object, created: boolean }>}
+ */
+const issueCurrentInvoice = async ({
+  tenantKey, actor = BILLING_ACTOR, req, now = new Date(),
+} = {}) => {
+  const { TenantSubscription } = platformModels.getPlatformModels();
+  const sub = await findSubscriptionOr404(tenantKey);
+  assertLive(sub);
+  if (sub.status === 'trialing') {
+    throw conflict('SUBSCRIPTION_TRIALING', `"${sub.tenantKey}" is on trial until its first invoice; nothing to issue yet.`);
+  }
+  if (time(sub.currentPeriodEnd) <= startOfUtcDay(now).getTime()) {
+    throw conflict('PERIOD_ENDED', `"${sub.tenantKey}"'s current period has ended; the billing job renews it first.`);
+  }
+
+  const done = await withSubscriptionLock(sub._id, now, async (locked) => {
+    assertLive(locked);
+    // An interrupted plan change still holds the period with the old prices: finish it rather than return that.
+    const current = locked.rebillInvoiceId ? null : await currentPeriodInvoice(locked);
+    if (current) return { invoice: current, created: false };
+    await activeTenantOr409(locked.tenantKey);
+    assertCanIssue(await getBillingSettings());
+
+    const issued = locked.rebillInvoiceId
+      ? await billCurrentPeriod({ ...locked, nextBillingAt: now }, now) // voids the old invoice, issues the new one
+      : await issueInvoice(locked, {
+        now, reason: invoiceReasonFor(locked), actor, req,
+      });
+    await TenantSubscription.updateOne(
+      { _id: locked._id, currentPeriodStart: locked.currentPeriodStart },
+      { $set: { nextBillingAt: locked.currentPeriodEnd, rebillInvoiceId: null } }
+    );
+    await refreshDunning(locked._id, { now });
+    return issued;
+  });
+  return { subscription: await TenantSubscription.findById(sub._id).lean(), ...done };
+};
+
 // ── Reads ──
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -709,6 +779,70 @@ const companySubscription = async (tenantKey, { now = new Date() } = {}) => {
   };
 };
 
+const addTo = (map, currency, amount) => {
+  const row = map[currency] || { amount: 0, count: 0 };
+  map[currency] = { amount: round2(row.amount + amount), count: row.count + 1 };
+  return map;
+};
+
+/**
+ * Headline figures for the console (GET /billing/summary). Reads only the
+ * platform collections: no company database is opened.
+ *
+ *   subscriptions      count per status, and `live` (trialing + active + past_due)
+ *   monthlyRecurring   per currency: { amount, count } over active and past_due
+ *                      subscriptions, per month after discount, before VAT;
+ *                      extra drivers as counted on each one's latest invoice
+ *   outstanding        per currency: { amount, count } of open invoices' balances
+ *   overdue            the same for open invoices past their due date
+ *   pendingSignups     website sign-ups waiting for a decision
+ */
+const billingSummary = async ({ now = new Date() } = {}) => {
+  const {
+    TenantSubscription, SubscriptionInvoice, SignupRequest,
+  } = platformModels.getPlatformModels();
+  const [subs, open, pendingSignups] = await Promise.all([
+    TenantSubscription.find({}).select('status billingCycle pricing discountPercent').lean(),
+    SubscriptionInvoice.find({ status: 'open' }).select('currency total amountPaid dueDate status').lean(),
+    SignupRequest.countDocuments({ status: { $in: ['pending', 'approving'] } }),
+  ]);
+
+  const subscriptions = Object.fromEntries(SUBSCRIPTION_STATUSES.map((st) => [st, 0]));
+  for (const sub of subs) subscriptions[sub.status] = (subscriptions[sub.status] || 0) + 1;
+  subscriptions.live = LIVE_SUBSCRIPTION_STATUSES.reduce((n, st) => n + (subscriptions[st] || 0), 0);
+
+  const paying = subs.filter((sub) => ['active', 'past_due'].includes(sub.status));
+  const latest = paying.length
+    ? await SubscriptionInvoice.find({ subscriptionId: { $in: paying.map((sub) => sub._id) }, status: { $ne: 'void' } })
+      .select('subscriptionId activeDrivers issueDate invoiceNo').sort({ issueDate: -1, invoiceNo: -1 }).lean()
+    : [];
+  const driversOf = new Map();
+  for (const inv of latest) {
+    const id = String(inv.subscriptionId);
+    if (!driversOf.has(id)) driversOf.set(id, inv.activeDrivers ?? 0);
+  }
+  const monthlyRecurring = {};
+  for (const sub of paying) {
+    if (!sub.pricing) continue;
+    addTo(monthlyRecurring, sub.pricing.currency, monthlyValue(sub, driversOf.get(String(sub._id)) ?? 0));
+  }
+
+  const outstanding = {};
+  const overdue = {};
+  for (const inv of open) {
+    const balance = round2(inv.total - inv.amountPaid);
+    if (!(balance > 0)) continue;
+    addTo(outstanding, inv.currency, balance);
+    if (isOverdue(inv, now)) addTo(overdue, inv.currency, balance);
+  }
+
+  return {
+    summary: {
+      subscriptions, monthlyRecurring, outstanding, overdue, pendingSignups,
+    },
+  };
+};
+
 module.exports = {
   LOCK_MS,
   withSubscriptionLock,
@@ -720,6 +854,8 @@ module.exports = {
   clearPendingChange,
   cancelSubscription,
   undoCancel,
+  issueCurrentInvoice,
+  billingSummary,
   usablePlan,
   invoiceSummary,
   listSubscriptions,

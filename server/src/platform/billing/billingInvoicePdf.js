@@ -99,7 +99,8 @@ const renderInvoicePdf = (invoice) => new Promise((resolve, reject) => {
     doc.text(lines(
       `${inv.plan?.name || ''} plan${cycle ? `, ${cycle.toLowerCase()}` : ''}`,
       inv.period?.label && `Period: ${inv.period.label}`,
-      `Active drivers: ${inv.activeDrivers ?? 0}`
+      // null: the plan has no per-driver price, so drivers weren't counted
+      inv.activeDrivers !== null && inv.activeDrivers !== undefined && `Active drivers: ${inv.activeDrivers}`
     ).join('\n'), MARGIN + 300, y + 13, { width: WIDTH - 300 });
     y = Math.max(buyerBottom, doc.y) + 20;
 
