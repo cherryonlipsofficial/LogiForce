@@ -168,7 +168,7 @@ const parseLimits = (limits) => {
  * allowSelfSignup) and access (enabledModules, roleTemplateKeys) can change
  * here; the route checks the permission for each kind.
  */
-const validateUpdate = async (body = {}) => {
+const validateUpdate = async (body = {}, tenantKey = null) => {
   const errors = {};
   const update = {};
   const allowed = ['name', 'contact', 'limits', 'allowSelfSignup', 'enabledModules', 'roleTemplateKeys'];
@@ -219,9 +219,13 @@ const validateUpdate = async (body = {}) => {
       } else {
         // Every company keeps its admin role.
         if (!keys.includes(TENANT_ADMIN_KEY)) keys.unshift(TENANT_ADMIN_KEY);
-        const { RoleTemplate } = platformModels.getPlatformModels();
-        const found = await RoleTemplate.find({ key: { $in: keys } }).select('key').lean();
-        const missing = keys.filter((k) => !found.some((t) => t.key === k));
+        // A platform template, or a role only this company has.
+        const { RoleTemplate, TenantRoleTemplate } = platformModels.getPlatformModels();
+        const [found, own] = await Promise.all([
+          RoleTemplate.find({ key: { $in: keys } }).select('key').lean(),
+          TenantRoleTemplate.find({ tenantKey, key: { $in: keys } }).select('key').lean(),
+        ]);
+        const missing = keys.filter((k) => !found.some((t) => t.key === k) && !own.some((t) => t.key === k));
         if (missing.length) errors.roleTemplateKeys = `Unknown role template(s): ${missing.join(', ')}`;
         else update.roleTemplateKeys = keys;
       }
@@ -278,7 +282,7 @@ const updateTenant = async ({ key, body, actor = SYSTEM_ACTOR, req } = {}) => {
     throw conflict('TENANT_NOT_EDITABLE',
       `"${tenant.key}" is ${tenant.status}. Finish provisioning it (POST /api/platform/tenants) before changing it.`);
   }
-  const update = await validateUpdate(body);
+  const update = await validateUpdate(body, tenant.key);
 
   const current = (field) => field.split('.').reduce((v, k) => (v == null ? undefined : v[k]), tenant);
   const changed = Object.keys(update).filter((field) => (Array.isArray(update[field])
@@ -389,6 +393,8 @@ const resyncTenantRoles = async ({ key, actor = SYSTEM_ACTOR } = {}) => {
 
 module.exports = {
   EDITABLE_STATUSES,
+  findTenantOr404,
+  syncRolesReport,
   listTenants,
   getTenantDetail,
   updateTenant,

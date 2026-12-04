@@ -3,6 +3,7 @@
  *
  *   GET/PATCH /api/platform/tenants[/:key], suspend, reactivate, sync-roles
  *   GET/PATCH /api/platform/role-templates[/:key]
+ *   GET/POST/PUT/DELETE /api/platform/tenants/:key/role-templates[/:templateKey]
  *   GET /api/platform/audit-logs[/actions], GET /api/platform/meta
  *
  * No MongoDB: platform models and company databases are in-memory fakes
@@ -42,8 +43,9 @@ const { ObjectId } = mongoose.Types;
 const sameSet = (a = [], b = []) => a.length === b.length && a.every((x) => b.includes(x));
 
 // RoleTemplate needs real documents: the service edits one and calls save().
-const makeRoleTemplateModel = (docs) => {
-  const model = makeModel(docs);
+// TenantRoleTemplate too, and its create() hands back the same kind of document.
+const makeRoleTemplateModel = (docs, options) => {
+  const model = makeModel(docs, options);
   const toDoc = (raw) => {
     const doc = { ...raw };
     Object.defineProperty(doc, 'toObject', { value: () => clone(doc) });
@@ -62,6 +64,11 @@ const makeRoleTemplateModel = (docs) => {
     const q = plainFindOne(filter);
     return { then: (ok, fail) => q.then((raw) => (raw ? toDoc(raw) : null)).then(ok, fail) };
   };
+  const plainCreate = model.create;
+  model.create = async (input) => {
+    const created = await plainCreate({ version: 1, ...input });
+    return toDoc(created.toObject());
+  };
   return model;
 };
 
@@ -76,6 +83,7 @@ const resetPlatform = () => {
     ...ROLE_TEMPLATES.map((t) => ({ _id: new ObjectId(), ...clone({ ...t, permissions: [...t.permissions] }), version: 1 })),
     { _id: new ObjectId(), key: 'admin', displayName: 'Old admin', permissions: [], assignableByTenant: true, version: 3 },
   ]);
+  platform.TenantRoleTemplate = makeRoleTemplateModel([], { unique: [['tenantKey', 'key']] });
   platform.PlatformUser = makeModel([]);
   platform.PlatformRole = makeModel(systemRoleDocs());
   platform.PlatformAuditLog = makeModel([]);
@@ -117,8 +125,13 @@ roleSync.syncTenantRoles = async (tenant, { actor }) => {
 };
 roleSync.syncTenantsUsingTemplate = async (key, { actor }) => {
   syncCalls.templates.push({ key, actor });
+  const own = new Set(platform.TenantRoleTemplate.docs.filter((t) => t.key === key).map((t) => t.tenantKey));
   const tenants = platform.Tenant.docs.filter((t) => (t.roleTemplateKeys || []).includes(key));
-  return { ok: tenants.map((t) => t.key).sort(), failed: [] };
+  return {
+    ok: tenants.filter((t) => !own.has(t.key)).map((t) => t.key).sort(),
+    failed: [],
+    customized: tenants.filter((t) => own.has(t.key)).map((t) => t.key).sort(),
+  };
 };
 
 // ── HTTP harness ──
@@ -163,7 +176,7 @@ beforeEach(() => {
 describe('who can do what', () => {
   test('no token → 401; support reads but cannot change companies or templates', async () => {
     assert.equal((await call('GET', '/tenants', { as: null })).status, 401);
-    for (const path of ['/tenants', '/tenants/acme', '/role-templates', '/audit-logs', '/audit-logs/actions', '/meta']) {
+    for (const path of ['/tenants', '/tenants/acme', '/tenants/acme/role-templates', '/role-templates', '/audit-logs', '/audit-logs/actions', '/meta']) {
       assert.equal((await call('GET', path, { as: support })).status, 200, path);
     }
     const writes = [
@@ -172,6 +185,9 @@ describe('who can do what', () => {
       ['POST', '/tenants/bolt/reactivate', {}],
       ['POST', '/tenants/acme/sync-roles', {}],
       ['PATCH', '/role-templates/viewer', { displayName: 'X' }],
+      ['PUT', '/tenants/acme/role-templates/viewer', { displayName: 'X' }],
+      ['POST', '/tenants/acme/role-templates', { key: 'night_shift', displayName: 'X' }],
+      ['DELETE', '/tenants/acme/role-templates/viewer', undefined],
     ];
     for (const [method, path, body] of writes) {
       assert.equal((await call(method, path, { body, as: support })).status, 403, `${method} ${path}`);
@@ -362,7 +378,7 @@ describe('role templates', () => {
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.deepEqual(res.body.changed, ['permissions']);
     assert.equal(res.body.template.version, 2);
-    assert.deepEqual(res.body.sync, { ok: ['acme'], failed: [] });
+    assert.deepEqual(res.body.sync, { ok: ['acme'], failed: [], customized: [] });
     assert.deepEqual(syncCalls.templates.map((c) => c.key), ['viewer']);
     assert.equal(syncCalls.templates[0].actor.email, owner.email);
 
@@ -400,6 +416,180 @@ describe('role templates', () => {
     assert.equal((await call('PATCH', '/role-templates/ghost', { body: { displayName: 'x' } })).status, 404);
     assert.equal(syncCalls.templates.length, 0);
     assert.equal(platform.PlatformAuditLog.docs.length, 0);
+  });
+});
+
+// ── One company's role templates ──
+
+describe('company role templates', () => {
+  const companyList = async (key = 'acme') => (await call('GET', `/tenants/${key}/role-templates`)).body.templates;
+  const ownOf = (tenantKey, key) => platform.TenantRoleTemplate.docs.find((t) => t.tenantKey === tenantKey && t.key === key);
+
+  test('list: the platform templates as the company sees them; retired ones left out', async () => {
+    const res = await call('GET', '/tenants/acme/role-templates');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.tenantKey, 'acme');
+    const byKey = Object.fromEntries(res.body.templates.map((t) => [t.key, t]));
+    assert.equal(byKey.admin, undefined, 'retired');
+    assert.equal(byKey.viewer.source, 'platform');
+    assert.equal(byKey.viewer.enabled, true);
+    assert.equal(byKey.sales.enabled, false);
+    assert.equal(byKey.tenant_admin.locked, true);
+    assert.equal(byKey.viewer.outdated, false);
+    assert.deepEqual(byKey.viewer.permissions, byKey.viewer.platform.permissions);
+    assert.equal((await call('GET', '/tenants/ghost/role-templates')).status, 404);
+  });
+
+  test('the first edit makes the company its own copy; the platform template and other companies are untouched', async () => {
+    const platformViewer = clone(platform.RoleTemplate.docs.find((t) => t.key === 'viewer'));
+    const permissions = [...platformViewer.permissions, 'drivers.edit'];
+    const res = await call('PUT', '/tenants/acme/role-templates/viewer', { body: { permissions, displayName: 'Acme viewer', version: 1 } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.created, true);
+    assert.deepEqual(res.body.changed.sort(), ['displayName', 'permissions']);
+    assert.equal(res.body.template.source, 'customized');
+    assert.equal(res.body.template.displayName, 'Acme viewer');
+    assert.equal(res.body.roleSync.ok, true);
+    assert.deepEqual(syncCalls.tenants.map((c) => c.key), ['acme'], 'only acme is synced');
+    assert.equal(syncCalls.templates.length, 0);
+
+    const own = ownOf('acme', 'viewer');
+    assert.equal(own.baseVersion, 1);
+    assert.equal(own.version, 1);
+    assert.ok(own.permissions.includes('drivers.edit'));
+    assert.deepEqual(platform.RoleTemplate.docs.find((t) => t.key === 'viewer'), platformViewer);
+
+    const [entry] = audit('tenantRoleTemplate.customize');
+    assert.equal(entry.targetType, 'TenantRoleTemplate');
+    assert.equal(entry.tenantKey, 'acme');
+    assert.equal(entry.targetKey, 'viewer');
+    assert.deepEqual(entry.after.permissionsAdded, ['drivers.edit']);
+    assert.equal(entry.before.source, 'platform');
+
+    // Later edits change the copy and bump its version.
+    const again = await call('PUT', '/tenants/acme/role-templates/viewer', { body: { permissions: ['drivers.view'], version: 1 } });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(again.body.created, false);
+    assert.equal(again.body.template.version, 2);
+    assert.equal(audit('tenantRoleTemplate.update').length, 1);
+    assert.equal(platform.TenantRoleTemplate.docs.length, 1);
+
+    const stale = await call('PUT', '/tenants/acme/role-templates/viewer', { body: { permissions: ['drivers.edit'], version: 1 } });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.code, 'TEMPLATE_STALE');
+
+    // Bolt still sees the platform version.
+    assert.equal((await companyList('bolt')).find((t) => t.key === 'viewer').source, 'platform');
+  });
+
+  test('a role the company has not switched on is saved but not synced', async () => {
+    const res = await call('PUT', '/tenants/acme/role-templates/sales', { body: { displayName: 'Acme sales' } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.roleSync, null);
+    assert.equal(syncCalls.tenants.length, 0);
+    const sales = (await companyList()).find((t) => t.key === 'sales');
+    assert.equal(sales.source, 'customized');
+    assert.equal(sales.enabled, false);
+  });
+
+  test('platform edits skip companies with their own version, which then show as outdated; reset brings the default back', async () => {
+    await call('PUT', '/tenants/acme/role-templates/viewer', { body: { displayName: 'Acme viewer' } });
+    syncCalls.tenants = [];
+
+    const edit = await call('PATCH', '/role-templates/viewer', { body: { permissions: ['drivers.view'] } });
+    assert.deepEqual(edit.body.sync, { ok: [], failed: [], customized: ['acme'] });
+    const listed = (await call('GET', '/role-templates')).body.templates.find((t) => t.key === 'viewer');
+    assert.deepEqual(listed.usedBy, []);
+    assert.deepEqual(listed.customizedBy, ['acme']);
+
+    const viewer = (await companyList()).find((t) => t.key === 'viewer');
+    assert.equal(viewer.outdated, true);
+    assert.equal(viewer.displayName, 'Acme viewer');
+    assert.deepEqual(viewer.platform.permissions, ['drivers.view']);
+
+    const reset = await call('DELETE', '/tenants/acme/role-templates/viewer');
+    assert.equal(reset.status, 200, JSON.stringify(reset.body));
+    assert.equal(reset.body.action, 'reset');
+    assert.equal(reset.body.template.source, 'platform');
+    assert.deepEqual(reset.body.template.permissions, ['drivers.view']);
+    assert.equal(ownOf('acme', 'viewer'), undefined);
+    assert.deepEqual(syncCalls.tenants.map((c) => c.key), ['acme']);
+    assert.equal(audit('tenantRoleTemplate.reset')[0].tenantKey, 'acme');
+
+    const again = await call('DELETE', '/tenants/acme/role-templates/viewer');
+    assert.equal(again.status, 409);
+    assert.equal(again.body.code, 'TEMPLATE_NOT_CUSTOMIZED');
+  });
+
+  test('a role only this company has: created switched on, usable in allowed roles, deleted and switched off', async () => {
+    const res = await call('POST', '/tenants/acme/role-templates', {
+      body: { key: 'Night_Dispatch', displayName: 'Night dispatch', permissions: ['drivers.view'], assignableByTenant: true },
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.template.key, 'night_dispatch');
+    assert.equal(res.body.template.source, 'company');
+    assert.equal(res.body.template.enabled, true);
+    assert.equal(res.body.template.platform, null);
+    assert.deepEqual(platform.Tenant.docs.find((t) => t.key === 'acme').roleTemplateKeys, ['tenant_admin', 'viewer', 'night_dispatch']);
+    assert.deepEqual(syncCalls.tenants.map((c) => c.key), ['acme']);
+    assert.ok(syncCalls.tenants[0].roleTemplateKeys.includes('night_dispatch'), 'synced with the role switched on');
+    assert.equal(audit('tenantRoleTemplate.create')[0].tenantKey, 'acme');
+    assert.equal(ownOf('acme', 'night_dispatch').baseVersion, null);
+
+    // Allowed roles accept it for acme, not for another company.
+    const off = await call('PATCH', '/tenants/acme', { body: { roleTemplateKeys: ['viewer'] } });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    const on = await call('PATCH', '/tenants/acme', { body: { roleTemplateKeys: ['viewer', 'night_dispatch'] } });
+    assert.equal(on.status, 200, JSON.stringify(on.body));
+    const bolt = await call('PATCH', '/tenants/bolt', { body: { roleTemplateKeys: ['night_dispatch'] } });
+    assert.equal(bolt.status, 400);
+    assert.match(bolt.body.errors.roleTemplateKeys, /Unknown role template/);
+    assert.equal((await companyList('bolt')).find((t) => t.key === 'night_dispatch'), undefined);
+
+    syncCalls.tenants = [];
+    const del = await call('DELETE', '/tenants/acme/role-templates/night_dispatch');
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    assert.equal(del.body.action, 'delete');
+    assert.equal(del.body.template, null);
+    assert.deepEqual(del.body.roleTemplateKeys, ['tenant_admin', 'viewer']);
+    assert.deepEqual(platform.Tenant.docs.find((t) => t.key === 'acme').roleTemplateKeys, ['tenant_admin', 'viewer']);
+    assert.equal(ownOf('acme', 'night_dispatch'), undefined);
+    assert.deepEqual(syncCalls.tenants.map((c) => c.key), ['acme'], 'synced so the role is switched off');
+    assert.equal(audit('tenantRoleTemplate.delete').length, 1);
+  });
+
+  test('refused: platform keys, duplicates, bad keys or permissions, companies not in use', async () => {
+    const taken = await call('POST', '/tenants/acme/role-templates', { body: { key: 'sales', displayName: 'S' } });
+    assert.equal(taken.status, 409);
+    assert.equal(taken.body.code, 'TEMPLATE_KEY_TAKEN');
+    assert.equal((await call('POST', '/tenants/acme/role-templates', { body: { key: 'admin', displayName: 'S' } })).body.code, 'TEMPLATE_KEY_TAKEN', 'retired');
+
+    assert.equal((await call('POST', '/tenants/acme/role-templates', { body: { key: 'night', displayName: 'N' } })).status, 201);
+    const dup = await call('POST', '/tenants/acme/role-templates', { body: { key: 'night', displayName: 'N' } });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.code, 'TEMPLATE_KEY_TAKEN');
+    assert.equal((await call('POST', '/tenants/bolt/role-templates', { body: { key: 'night', displayName: 'N' } })).status, 201, 'another company may use the same key');
+
+    for (const body of [
+      { displayName: 'No key' },
+      { key: '9lives', displayName: 'Bad key' },
+      { key: 'no_name' },
+      { key: 'plat', displayName: 'P', permissions: ['roles.manage'] },
+      { key: 'unk', displayName: 'U', permissions: ['nope.nope'] },
+      { key: 'ver', displayName: 'V', version: 3 },
+    ]) {
+      assert.equal((await call('POST', '/tenants/acme/role-templates', { body })).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await call('PUT', '/tenants/acme/role-templates/viewer', { body: { permissions: ['roles.manage'] } })).status, 400);
+    assert.equal((await call('PUT', '/tenants/acme/role-templates/tenant_admin', { body: { assignableByTenant: true } })).status, 400);
+    assert.equal((await call('PUT', '/tenants/acme/role-templates/ghost', { body: { displayName: 'x' } })).status, 404);
+    assert.equal((await call('PUT', '/tenants/acme/role-templates/admin', { body: { displayName: 'x' } })).status, 409);
+    assert.equal((await call('DELETE', '/tenants/acme/role-templates/ghost')).status, 404);
+
+    const crumb = await call('PUT', '/tenants/crumb/role-templates/viewer', { body: { displayName: 'x' } });
+    assert.equal(crumb.status, 409);
+    assert.equal(crumb.body.code, 'TENANT_NOT_EDITABLE');
+    assert.equal(ownOf('crumb', 'viewer'), undefined);
   });
 });
 

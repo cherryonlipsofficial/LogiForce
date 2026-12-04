@@ -4,10 +4,14 @@
  *   listRoleTemplates   GET   /api/platform/role-templates
  *   updateRoleTemplate  PATCH /api/platform/role-templates/:key
  *
+ * These are the platform defaults. A company can have its own version of a
+ * template (companyRoleTemplates.service.js); an edit here doesn't reach it.
+ *
  * An edit is saved with doc.save() (so `version` goes up when permissions
  * change), audited as 'roleTemplate.update', then copied into every company
- * that uses the template with syncTenantsUsingTemplate (roleSync.service.js,
- * moment 3). A company whose sync fails is reported; the edit stands.
+ * that uses the template and has no version of its own, with
+ * syncTenantsUsingTemplate (roleSync.service.js, moment 3). A company whose
+ * sync fails is reported; the edit stands.
  */
 const { PERMISSIONS, isPlatformPermission } = require('../../config/permissions');
 const { TENANT_ADMIN_TEMPLATE, RETIRED_TEMPLATE_KEYS } = require('../../config/defaultRoles');
@@ -34,26 +38,36 @@ const snapshot = (t) => ({
   version: t.version,
 });
 
-const publicTemplate = (t, usedBy = []) => ({
+const publicTemplate = (t, usedBy = [], customizedBy = []) => ({
   _id: t._id,
   ...snapshot(t),
   retired: RETIRED_TEMPLATE_KEYS.includes(t.key),
   usedBy,
+  customizedBy,
   updatedAt: t.updatedAt ?? null,
 });
 
-/** Every template, with the keys of the companies that use it. */
+/**
+ * Every platform template, with the companies that use it as it is (usedBy)
+ * and those that use their own version of it (customizedBy).
+ */
 const listRoleTemplates = async () => {
-  const { RoleTemplate, Tenant } = platformModels.getPlatformModels();
-  const [templates, tenants] = await Promise.all([
+  const { RoleTemplate, Tenant, TenantRoleTemplate } = platformModels.getPlatformModels();
+  const [templates, tenants, own] = await Promise.all([
     RoleTemplate.find({}).sort({ key: 1 }).lean(),
     Tenant.find({}).select('key roleTemplateKeys').lean(),
+    TenantRoleTemplate.find({}).select('tenantKey key').lean(),
   ]);
+  const hasOwn = new Set(own.map((t) => `${t.tenantKey}/${t.key}`));
   return {
-    templates: templates.map((t) => publicTemplate(
-      t,
-      tenants.filter((tenant) => (tenant.roleTemplateKeys || []).includes(t.key)).map((tenant) => tenant.key).sort()
-    )),
+    templates: templates.map((t) => {
+      const using = tenants.filter((tenant) => (tenant.roleTemplateKeys || []).includes(t.key)).map((tenant) => tenant.key).sort();
+      return publicTemplate(
+        t,
+        using.filter((k) => !hasOwn.has(`${k}/${t.key}`)),
+        using.filter((k) => hasOwn.has(`${k}/${t.key}`))
+      );
+    }),
   };
 };
 
@@ -102,7 +116,8 @@ const validateTemplateUpdate = (key, body = {}) => {
  * given, the edit is refused (409 TEMPLATE_STALE) if someone else saved the
  * template since that version was read.
  *
- * @returns {{ template, changed: string[], sync: { ok: string[], failed: {key, error}[] } | null }}
+ * @returns {{ template, changed: string[],
+ *             sync: { ok: string[], failed: {key, error}[], customized: string[] } | null }}
  */
 const updateRoleTemplate = async ({ key, body, actor = SYSTEM_ACTOR, req } = {}) => {
   const { RoleTemplate, PlatformAuditLog } = platformModels.getPlatformModels();
@@ -159,4 +174,4 @@ const updateRoleTemplate = async ({ key, body, actor = SYSTEM_ACTOR, req } = {})
   return { template: publicTemplate(doc.toObject()), changed, sync };
 };
 
-module.exports = { listRoleTemplates, updateRoleTemplate, validateTemplateUpdate };
+module.exports = { listRoleTemplates, updateRoleTemplate, validateTemplateUpdate, snapshot, sameSet };

@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
-  getTenant, getPlatformMeta, listRoleTemplates, updateTenant,
+  getTenant, getPlatformMeta, listRoleTemplates, listCompanyRoleTemplates, updateTenant,
   suspendTenant, reactivateTenant, archiveTenant, resyncTenantRoles, resendTenantInvite,
   inviteTenantAdmin, resetTenantAdminPassword,
 } from '../api/platformApi';
@@ -17,6 +17,8 @@ import LoadingSpinner from '../../components/ui/LoadingSpinner';
 import Toggle from '../components/Toggle';
 import TenantStatusBadge from '../components/TenantStatusBadge';
 import SubscriptionCard from '../components/SubscriptionCard';
+import CompanyRoleModal from '../components/CompanyRoleModal';
+import { SOURCE_BADGES } from '../components/roleTemplateSources';
 import {
   sectionTitle, inputStyle, labelStyle, tableStyle, thStyle, tdStyle,
   errorBox, noteBox, okBox, formatDate, formatDateTime,
@@ -209,7 +211,14 @@ export default function CompanyDetail() {
 
   const { data, isLoading, error } = useQuery({ queryKey: ['platform', 'tenant', key], queryFn: () => getTenant(key) });
   const { data: meta } = useQuery({ queryKey: ['platform', 'meta'], queryFn: getPlatformMeta, staleTime: Infinity });
-  const { data: tpl } = useQuery({ queryKey: ['platform', 'role-templates'], queryFn: listRoleTemplates });
+  const canViewTemplates = can('platform.role_templates.view');
+  const { data: tpl } = useQuery({ queryKey: ['platform', 'role-templates'], queryFn: listRoleTemplates, enabled: !canViewTemplates });
+  // The templates as this company sees them: its own versions, and roles only it has.
+  const { data: companyTpl } = useQuery({
+    queryKey: ['platform', 'tenant', key, 'role-templates'],
+    queryFn: () => listCompanyRoleTemplates(key),
+    enabled: canViewTemplates,
+  });
 
   // Unsaved edits; null = show what is saved.
   const [modulesDraft, setModulesDraft] = useState(null);
@@ -217,6 +226,7 @@ export default function CompanyDetail() {
   const [syncResult, setSyncResult] = useState(null);
   const [statusAction, setStatusAction] = useState(null);
   const [inviting, setInviting] = useState(false);
+  const [roleModal, setRoleModal] = useState(null); // { template } to edit, { template: null } to add
 
   const tenant = data?.tenant;
   const refresh = () => {
@@ -282,7 +292,18 @@ export default function CompanyDetail() {
   const coreModules = meta?.coreModules || [];
   const optionalModules = (meta?.modules || []).filter((m) => !coreModules.includes(m));
   const adminKey = meta?.tenantAdminTemplateKey || 'tenant_admin';
-  const templates = (tpl?.templates || []).filter((t) => !t.retired);
+  const templates = companyTpl?.templates
+    ?? (tpl?.templates || []).filter((t) => !t.retired).map((t) => ({ ...t, source: 'platform' }));
+  const canManageTemplates = can('platform.role_templates.manage') && inUse;
+
+  const onRoleTemplateDone = (res, kind) => {
+    setRoleModal(null);
+    if (res.roleSync) setSyncResult(res.roleSync);
+    // The server switched the role on (added) or off (deleted); keep unsaved ticks in step.
+    if (kind === 'created') setRolesDraft((d) => (d ? [...new Set([...d, res.template.key])] : d));
+    if (kind === 'deleted') setRolesDraft((d) => (d ? d.filter((k) => k !== roleModal?.template?.key) : d));
+    refresh();
+  };
 
   const modules = modulesDraft ?? tenant.enabledModules;
   const roleKeys = rolesDraft ?? tenant.roleTemplateKeys;
@@ -362,33 +383,52 @@ export default function CompanyDetail() {
 
         {/* Allowed roles */}
         <Card>
-          <div style={sectionTitle}>Allowed roles</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+            <div style={{ ...sectionTitle, marginBottom: 0 }}>Allowed roles</div>
+            <div style={{ flex: 1 }} />
+            {canManageTemplates && companyTpl && (
+              <Btn small variant="primary" onClick={() => setRoleModal({ template: null })}>Add role</Btn>
+            )}
+          </div>
           <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 10 }}>
             Roles the company&apos;s admins can give their users. Unticking one switches it off at the company.
+            {canViewTemplates && <> Edit a role to fit it to this company: the change applies here only.</>}
           </div>
           {templates.map((t) => {
             const locked = t.key === adminKey;
+            const badge = SOURCE_BADGES[t.source];
+            const boxId = `allowed-role-${t.key}`;
+            const cursor = editable && !locked ? 'pointer' : 'default';
+            // The label wraps only the name: a button inside it would take the label from the checkbox.
             return (
-              <label key={t.key} style={{ ...rowStyle, cursor: editable && !locked ? 'pointer' : 'default' }}>
-                <span style={{ flex: 1, minWidth: 0 }}>
+              <div key={t.key} style={rowStyle}>
+                <label htmlFor={boxId} style={{ flex: 1, minWidth: 0, cursor }}>
                   <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
                     <span>{t.displayName}</span>
                     <span style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'var(--mono)' }}>{t.key}</span>
+                    {badge && <Badge variant={badge.variant} style={{ fontSize: 10 }}>{badge.label}</Badge>}
+                    {t.outdated && <Badge variant="warning" style={{ fontSize: 10 }}>platform changed</Badge>}
                   </span>
                   {locked && <span style={{ display: 'block', fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>Every company has it</span>}
-                </span>
+                </label>
+                {companyTpl && (
+                  <Btn small onClick={() => setRoleModal({ template: t })} style={{ flex: 'none' }}>
+                    {canManageTemplates ? 'Edit' : 'View'}
+                  </Btn>
+                )}
                 {/* Same width as the module toggles so both columns line up. The checkbox
                     size is pinned because the global stylesheet gives every input width: 100%. */}
                 <span style={controlSlot}>
                   <input
+                    id={boxId}
                     type="checkbox"
                     checked={locked || roleKeys.includes(t.key)}
                     disabled={!editable || locked}
                     onChange={(e) => setRolesDraft(toggleIn(roleKeys, t.key, e.target.checked))}
-                    style={checkboxStyle}
+                    style={{ ...checkboxStyle, cursor }}
                   />
                 </span>
-              </label>
+              </div>
             );
           })}
         </Card>
@@ -477,6 +517,16 @@ export default function CompanyDetail() {
             setStatusAction(null);
             applyTenant(res);
           }}
+        />
+      )}
+      {roleModal && (
+        <CompanyRoleModal
+          tenant={tenant}
+          template={roleModal.template}
+          meta={meta}
+          readOnly={!canManageTemplates}
+          onClose={() => setRoleModal(null)}
+          onDone={onRoleTemplateDone}
         />
       )}
       {inviting && (

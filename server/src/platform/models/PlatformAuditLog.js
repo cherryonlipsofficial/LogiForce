@@ -13,7 +13,7 @@ const { Schema } = require('mongoose');
 
 const APPEND_ONLY_MESSAGE = 'Audit log is append-only';
 const TARGET_TYPES = Object.freeze([
-  'Tenant', 'RoleTemplate', 'PlatformUser', 'PlatformRole',
+  'Tenant', 'RoleTemplate', 'TenantRoleTemplate', 'PlatformUser', 'PlatformRole',
   'SubscriptionPlan', 'Subscription', 'SubscriptionInvoice', 'SignupRequest', 'BillingSettings',
 ]);
 

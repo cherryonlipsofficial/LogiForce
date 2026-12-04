@@ -44,6 +44,16 @@ export const listRoleTemplates = () => platformAxios.get('/role-templates').then
 export const updateRoleTemplate = (key, body) =>
   platformAxios.patch(`/role-templates/${encodeURIComponent(key)}`, body).then(data);
 
+// One company's role templates: its own versions of the platform ones, and roles only it has.
+const companyTemplatesPath = (key, templateKey) =>
+  `/tenants/${encodeURIComponent(key)}/role-templates${templateKey ? `/${encodeURIComponent(templateKey)}` : ''}`;
+export const listCompanyRoleTemplates = (key) => platformAxios.get(companyTemplatesPath(key)).then(data);
+export const createCompanyRoleTemplate = (key, body) => platformAxios.post(companyTemplatesPath(key), body).then(data);
+export const saveCompanyRoleTemplate = (key, templateKey, body) =>
+  platformAxios.put(companyTemplatesPath(key, templateKey), body).then(data);
+export const removeCompanyRoleTemplate = (key, templateKey) =>
+  platformAxios.delete(companyTemplatesPath(key, templateKey)).then(data);
+
 // ── Platform users and platform roles ──
 export const listPlatformUsers = () => platformAxios.get('/users').then(data);
 export const invitePlatformUser = (body) => platformAxios.post('/users', body).then(data);

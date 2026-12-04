@@ -27,6 +27,7 @@ beforeEach(() => {
   inspected.length = 0;
   platform.Tenant = makeModel([], { unique: ['key', 'dbName'] });
   platform.RoleTemplate = makeModel([{ key: 'tenant_admin' }, { key: 'viewer' }, { key: 'admin' }]);
+  platform.TenantRoleTemplate = makeModel([], { unique: [['tenantKey', 'key']] });
   platform.PlatformAuditLog = makeModel([]);
   platform.PlatformAuditLog.record = async (e) => { platform.PlatformAuditLog.docs.push(clone(e)); };
 });

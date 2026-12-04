@@ -64,7 +64,7 @@ Platform permissions (`server/src/config/platformPermissions.js`) are separate f
 | `platform.tenant_admins.invite` | Add a company admin (emailed a set-password link) |
 | `platform.tenant_admins.resend_invite` | Resend a company admin's invite |
 | `platform.tenant_admins.reset_password` | Email a company admin a reset link (nobody sees a password) |
-| `platform.role_templates.view` / `.manage` | See / edit the role templates offered to companies |
+| `platform.role_templates.view` / `.manage` | See / edit the role templates offered to companies, and each company's own versions of them |
 | `platform.users.view` / `.manage` | See / invite, re-role, deactivate platform users |
 | `platform.roles.manage` | Create, edit, delete platform roles |
 | `platform.audit.view` | Read the platform audit log |
@@ -83,6 +83,15 @@ Platform roles:
 Rules, enforced by the server: you can only give a role (or put permissions in a role) that you hold yourself; nobody can change their own role or permissions or deactivate themselves; only an Owner can make someone an Owner; there is always at least one active Owner.
 
 Inside a company the rules are unchanged: a company admin manages their own users and grants access only within their own access, but can't create or edit roles (roles come from the platform's role templates).
+
+#### Role templates per company
+
+The platform role templates are the defaults every company starts from. A platform user with `platform.role_templates.manage` can fit them to one company's requirements from that company's page (Allowed roles → Edit / Add role), without touching any other company:
+
+- **Customize a platform template for one company.** The first save makes the company its own copy (`tenant_role_templates`, keyed by company + template key). From then on that copy is what the company's role is synced from, and edits to the platform template no longer reach it: the platform edit reports the company under `sync.customized`, and the company's copy shows as *platform changed* (`outdated`). **Reset to platform default** deletes the copy and syncs the company back to the platform template.
+- **Add a role only that company has.** Its key can't be a platform template's. It is switched on for the company (added to `roleTemplateKeys`) and synced at once. Deleting it switches it off there; users on it keep it but it grants nothing until they get another role.
+
+Each company's copy follows the same rules as a platform template: no platform permissions, `tenant_admin` can never be assignable by the company, permissions of modules the company has switched off are kept but not given, and `version` goes up when its permissions change (send it back as `version` to be refused with `TEMPLATE_STALE` if someone else saved first). Every change is audited (`tenantRoleTemplate.customize`, `.update`, `.reset`, `.create`, `.delete`, with the company's key) and synced into the company when the role is switched on there.
 
 ### Subscription billing
 
@@ -240,7 +249,11 @@ Every route below the auth routes needs a platform token and the permission show
 | POST | /tenants/:key/resend-invite | `{ email? }` | `platform.tenant_admins.resend_invite` |
 | POST | /tenants/:key/admins/reset-password | `{ email }`: email a reset link | `platform.tenant_admins.reset_password` |
 | GET | /role-templates | Templates and the companies using them | `platform.role_templates.view` |
-| PATCH | /role-templates/:key | Edit; synced into every company using it | `platform.role_templates.manage` |
+| PATCH | /role-templates/:key | Edit the platform default; synced into every company using it that has no version of its own | `platform.role_templates.manage` |
+| GET | /tenants/:key/role-templates | Every template as this company sees it: `source` `platform` / `customized` / `company`, `enabled`, `outdated`, the platform default | `platform.tenants.view` + `platform.role_templates.view` |
+| PUT | /tenants/:key/role-templates/:templateKey | `{ displayName?, description?, permissions?, assignableByTenant?, version? }`: the company's own version (copied from the platform template on first save); synced into the company | `platform.tenants.view` + `platform.role_templates.manage` |
+| POST | /tenants/:key/role-templates | `{ key, displayName, description?, permissions?, assignableByTenant? }`: a role only this company has; switched on and synced | `platform.tenants.view` + `platform.role_templates.manage` |
+| DELETE | /tenants/:key/role-templates/:templateKey | Customized: back to the platform default. Company only: deleted and switched off | `platform.tenants.view` + `platform.role_templates.manage` |
 | GET | /users | Platform users | `platform.users.view` |
 | POST | /users | `{ email, name, roleKey }`: invite | `platform.users.manage` |
 | PATCH | /users/:id/role | `{ roleKey }` | `platform.users.manage` |
@@ -472,7 +485,7 @@ Read-only; shown under Settings → *Subscription & billing*.
 
 | Variable | Description | Default |
 |---|---|---|
-| PLATFORM_MONGODB_URI | Platform database: companies, platform users and roles, role templates, audit log. May be the same cluster as the companies | (required) |
+| PLATFORM_MONGODB_URI | Platform database: companies, platform users and roles, role templates (and each company's own versions), audit log. May be the same cluster as the companies | (required) |
 | PLATFORM_DB_NAME | Platform database name (never taken from the URI path) | logiforce_platform |
 | MONGODB_BASE_URI | Cluster holding every company database (`MONGODB_BASE_URI/<dbName>`), without a database name | (required) |
 | APP_DOMAIN | Companies are served at `https://<key>.<APP_DOMAIN>`, the console at `https://admin.<APP_DOMAIN>`; used for CORS and every invite/reset link | (required) |

@@ -67,6 +67,7 @@ const reset = async () => {
   platform.PlatformRole = makeModel(systemRoleDocs(), { unique: ['key'] });
   platform.PlatformUser = makeModel([owner, support], { unique: ['email'] });
   platform.RoleTemplate = makeModel([{ _id: new ObjectId(), key: 'tenant_admin' }, { _id: new ObjectId(), key: 'manager' }]);
+  platform.TenantRoleTemplate = makeModel([], { unique: [['tenantKey', 'key']] });
   usersWith.clear();
   setSettings();
   addPlan();
