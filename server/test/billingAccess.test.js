@@ -153,7 +153,11 @@ const ROUTES = [
     method: 'GET',
     path: () => '/platform/billing/summary',
     perms: ['platform.billing.view'],
-    check: (res) => assert.equal(res.body.summary.placeholder, true),
+    check: (res) => {
+      assert.equal(res.body.summary.subscriptions.active, 1);
+      assert.deepEqual(res.body.summary.outstanding, { AED: { amount: 577.5, count: 1 } });
+      assert.equal(res.body.summary.pendingSignups, 1);
+    },
   },
   {
     method: 'GET',
@@ -179,6 +183,22 @@ const ROUTES = [
     perms: ['platform.billing.manage_subscriptions'],
     body: () => ({ tenantKey: 'beta', planKey: 'growth', billingCycle: 'monthly' }),
     ok: 201,
+  },
+  {
+    method: 'POST',
+    path: () => '/platform/billing/subscriptions',
+    perms: ['platform.billing.manage_subscriptions', 'platform.tenants.manage_modules', 'platform.tenants.edit'],
+    body: () => ({
+      tenantKey: 'beta', planKey: 'growth', billingCycle: 'monthly', applyPlanAccess: true,
+    }),
+    ok: 201,
+    check: (res) => assert.deepEqual(res.body.access, { changed: [], roleSync: null }),
+  },
+  {
+    method: 'POST',
+    path: () => '/platform/billing/subscriptions/acme/issue-invoice',
+    perms: ['platform.billing.manage_subscriptions'],
+    check: (res) => assert.deepEqual([res.body.created, res.body.invoice.invoiceNo], [false, 'LF-2026-00001']),
   },
   { method: 'PATCH', path: () => '/platform/billing/subscriptions/acme', perms: ['platform.billing.manage_subscriptions'], body: () => ({ notes: 'Key account' }) },
   {
@@ -336,6 +356,15 @@ describe('console billing routes: 401 / 403 / allowed with the permission', () =
     assert.equal(other.body.total, 0);
     const bad = await call('GET', '/platform/billing/invoices?status=late', { as: owner });
     assert.equal(bad.status, 400);
+    const asStatus = await call('GET', '/platform/billing/invoices?status=overdue', { as: owner });
+    assert.equal(asStatus.body.total, 1);
+    const unpaid = await call('GET', '/platform/billing/invoices?status=unpaid&search=acme%20llc', { as: owner });
+    assert.equal(unpaid.body.total, 1);
+    const day = new Date().toISOString().slice(0, 10);
+    const sameDay = await call('GET', `/platform/billing/invoices?from=${day}&to=${day}`, { as: owner });
+    assert.equal(sameDay.body.total, 1);
+    const badDate = await call('GET', '/platform/billing/invoices?from=soon', { as: owner });
+    assert.equal(badDate.status, 400);
   });
 
   test('subscription list: search by company name, status filter', async () => {

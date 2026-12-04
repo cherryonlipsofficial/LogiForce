@@ -21,6 +21,16 @@ const canManagePlans = requirePlatformPermission('platform.billing.manage_plans'
 const canManageSubscriptions = requirePlatformPermission('platform.billing.manage_subscriptions');
 const canRecordPayments = requirePlatformPermission('platform.billing.record_payments');
 const canEditSettings = requirePlatformPermission('platform.billing.settings');
+// Giving a company its plan's modules and user limit is a company edit too:
+// it needs what PATCH /api/platform/tenants/:key needs for those fields.
+const canApplyPlanAccess = [
+  requirePlatformPermission('platform.tenants.manage_modules'),
+  requirePlatformPermission('platform.tenants.edit'),
+];
+const ifApplyingPlanAccess = (req, res, next) => {
+  if (req.body?.applyPlanAccess !== true) return next();
+  return canApplyPlanAccess[0](req, res, () => canApplyPlanAccess[1](req, res, next));
+};
 
 const actorOf = (req) => ({ userId: req.platformUser._id, email: req.platformUser.email });
 
@@ -36,17 +46,9 @@ const send = (res, result, status = 200) => {
 
 // ── Summary ──
 
-// GET /billing/summary — headline figures for the console. Placeholders for
-// now: every figure is null until it is worked out from subscriptions and invoices.
-router.get('/summary', canView, async (req, res) => send(res, {
-  summary: {
-    placeholder: true,
-    subscriptions: { trialing: null, active: null, past_due: null },
-    monthlyRecurring: null,
-    outstanding: null,
-    overdueInvoices: null,
-  },
-}));
+// GET /billing/summary — subscriptions by status, MRR, outstanding and
+// overdue balances by currency, sign-ups waiting (subscriptions.billingSummary)
+router.get('/summary', canView, async (req, res) => send(res, await subscriptions.billingSummary()));
 
 // ── Plans ──
 
@@ -92,10 +94,11 @@ router.get('/subscriptions/:tenantKey', canView, async (req, res) => {
   send(res, await subscriptions.getSubscriptionDetail(req.params.tenantKey));
 });
 
-// POST /billing/subscriptions — { tenantKey, planKey, billingCycle, trialDays?, discountPercent?, billingContact?, notes? }
-router.post('/subscriptions', canManageSubscriptions, async (req, res) => {
+// POST /billing/subscriptions — { tenantKey, planKey, billingCycle, trialDays?, discountPercent?, billingContact?, notes?, applyPlanAccess? }
+//   applyPlanAccess: true also needs platform.tenants.manage_modules and platform.tenants.edit
+router.post('/subscriptions', canManageSubscriptions, ifApplyingPlanAccess, async (req, res) => {
   const body = req.body || {};
-  assertKnownFields(body, ['tenantKey', 'planKey', 'billingCycle', 'trialDays', 'discountPercent', 'billingContact', 'notes'], 'subscription');
+  assertKnownFields(body, ['tenantKey', 'planKey', 'billingCycle', 'trialDays', 'discountPercent', 'billingContact', 'notes', 'applyPlanAccess'], 'subscription');
   const result = await subscriptions.startSubscription({
     tenantKey: body.tenantKey,
     planKey: body.planKey,
@@ -104,6 +107,7 @@ router.post('/subscriptions', canManageSubscriptions, async (req, res) => {
     discountPercent: body.discountPercent,
     billingContact: body.billingContact,
     notes: body.notes,
+    applyPlanAccess: body.applyPlanAccess ?? false,
     actor: actorOf(req),
     req,
   });
@@ -148,13 +152,22 @@ router.post('/subscriptions/:tenantKey/undo-cancel', canManageSubscriptions, asy
   send(res, await subscriptions.undoCancel({ tenantKey: req.params.tenantKey, actor: actorOf(req), req }));
 });
 
+// POST /billing/subscriptions/:tenantKey/issue-invoice — the current period's
+// invoice now, or the live one it already has ({ invoice, created })
+router.post('/subscriptions/:tenantKey/issue-invoice', canManageSubscriptions, async (req, res) => {
+  const result = await subscriptions.issueCurrentInvoice({ tenantKey: req.params.tenantKey, actor: actorOf(req), req });
+  send(res, result, result.created ? 201 : 200);
+});
+
 // ── Invoices and payments ──
 
-// GET /billing/invoices?tenantKey=&status=&overdue=&page=
+// GET /billing/invoices?tenantKey=&status=open|paid|void|overdue|unpaid&overdue=&search=&from=&to=&page=
 router.get('/invoices', canView, async (req, res) => {
-  const { tenantKey, status, overdue, page } = req.query;
+  const {
+    tenantKey, status, overdue, search, from, to, page,
+  } = req.query;
   send(res, await invoices.listInvoices({
-    tenantKey, status, overdue, page,
+    tenantKey, status, overdue, search, from, to, page,
   }));
 });
 
