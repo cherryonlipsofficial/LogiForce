@@ -13,7 +13,9 @@ import LoadingSpinner from '../../components/ui/LoadingSpinner';
 import {
   inputStyle, labelStyle, sectionTitle, tableStyle, thStyle, tdStyle, errorBox, noteBox, formatDateTime,
 } from './styles';
-import { PAYMENT_METHODS, formatMoney, formatDay, openInvoicePdf, todayIso } from './billingFormat';
+import {
+  PAYMENT_METHODS, formatMoney, formatDay, openInvoicePdf, downloadInvoicePdf, todayIso,
+} from './billingFormat';
 import { InvoiceStatusBadge } from './billingBadges';
 
 const methodLabel = (m) => PAYMENT_METHODS.find(([k]) => k === m)?.[1] || m;
@@ -70,11 +72,36 @@ function PaymentForm({ invoice, onDone, onCancel }) {
   );
 }
 
+/** A required reason, then confirm (void an invoice, reverse a payment). */
+function ReasonForm({
+  id, label, note, confirmLabel, pending, onConfirm, onCancel,
+}) {
+  const [reason, setReason] = useState('');
+  return (
+    <form
+      onSubmit={(e) => { e.preventDefault(); if (reason.trim()) onConfirm(reason.trim()); }}
+      style={{ ...errorBox, color: 'var(--text2)', display: 'flex', flexDirection: 'column', gap: 10 }}
+    >
+      {note && <div>{note}</div>}
+      <div>
+        <label style={labelStyle} htmlFor={id}>{label}</label>
+        <input id={id} value={reason} onChange={(e) => setReason(e.target.value)} required maxLength={500} style={inputStyle} />
+      </div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+        <Btn small onClick={onCancel} disabled={pending}>Cancel</Btn>
+        <Btn small type="submit" variant="danger" disabled={pending || !reason.trim()}>{pending ? '…' : confirmLabel}</Btn>
+      </div>
+    </form>
+  );
+}
+
 /** One invoice: lines, totals, payments; record / reverse payments, void, resend, PDF. */
 export default function InvoiceModal({ invoiceId, onClose }) {
   const can = usePlatformCan();
   const queryClient = useQueryClient();
   const [paying, setPaying] = useState(false);
+  const [voiding, setVoiding] = useState(false);
+  const [reversing, setReversing] = useState(null); // payment
   const { data, isLoading, error } = useQuery({
     queryKey: ['platform', 'billing', 'invoice', invoiceId],
     queryFn: () => getBillingInvoice(invoiceId),
@@ -88,12 +115,12 @@ export default function InvoiceModal({ invoiceId, onClose }) {
 
   const reverse = useMutation({
     mutationFn: ({ paymentId, reason }) => reverseBillingPayment(invoiceId, paymentId, reason),
-    onSuccess: () => { toast.success('Payment reversed'); refresh(); },
+    onSuccess: () => { toast.success('Payment reversed'); setReversing(null); refresh(); },
     onError: (err) => toast.error(platformErrorMessage(err)),
   });
   const voidIt = useMutation({
     mutationFn: (reason) => voidBillingInvoice(invoiceId, reason),
-    onSuccess: () => { toast.success(`${invoice.invoiceNo} is void`); refresh(); },
+    onSuccess: () => { toast.success(`${invoice.invoiceNo} is void`); setVoiding(false); refresh(); },
     onError: (err) => toast.error(platformErrorMessage(err)),
   });
   const resend = useMutation({
@@ -105,15 +132,17 @@ export default function InvoiceModal({ invoiceId, onClose }) {
     },
     onError: (err) => toast.error(platformErrorMessage(err)),
   });
-  const [pdfLoading, setPdfLoading] = useState(false);
-  const pdf = async () => {
-    setPdfLoading(true);
-    try { await openInvoicePdf(invoice); } catch (err) { toast.error(platformErrorMessage(err, 'Could not load the PDF')); } finally { setPdfLoading(false); }
-  };
-
-  const ask = (question) => {
-    const reason = window.prompt(question);
-    return reason && reason.trim() ? reason.trim() : null;
+  const [pdfLoading, setPdfLoading] = useState(null); // 'view' | 'download'
+  const pdf = async (mode) => {
+    setPdfLoading(mode);
+    try {
+      if (mode === 'download') await downloadInvoicePdf(invoice);
+      else await openInvoicePdf(invoice);
+    } catch (err) {
+      toast.error(platformErrorMessage(err, 'Could not load the PDF'));
+    } finally {
+      setPdfLoading(null);
+    }
   };
 
   return (
@@ -126,24 +155,26 @@ export default function InvoiceModal({ invoiceId, onClose }) {
               {invoice.billTo?.companyName || invoice.tenantKey} · <span style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>{invoice.tenantKey}</span>
             </span>
             <div style={{ flex: 1 }} />
-            <Btn small disabled={pdfLoading} onClick={pdf}>{pdfLoading ? '…' : 'PDF'}</Btn>
+            <Btn small disabled={Boolean(pdfLoading)} onClick={() => pdf('view')}>{pdfLoading === 'view' ? '…' : 'View PDF'}</Btn>
+            <Btn small disabled={Boolean(pdfLoading)} onClick={() => pdf('download')}>{pdfLoading === 'download' ? '…' : 'Download PDF'}</Btn>
             {can('platform.billing.manage_subscriptions') && invoice.status !== 'void' && (
-              <Btn small disabled={resend.isPending} onClick={() => resend.mutate()}>{resend.isPending ? 'Sending…' : 'Email again'}</Btn>
+              <Btn small disabled={resend.isPending} onClick={() => resend.mutate()}>{resend.isPending ? 'Sending…' : 'Email'}</Btn>
             )}
-            {can('platform.billing.manage_subscriptions') && invoice.status !== 'void' && invoice.amountPaid === 0 && (
-              <Btn
-                small
-                variant="danger"
-                disabled={voidIt.isPending}
-                onClick={() => {
-                  const reason = ask(`Void ${invoice.invoiceNo}? Its number stays used; the period can be billed again. Reason:`);
-                  if (reason) voidIt.mutate(reason);
-                }}
-              >
-                Void
-              </Btn>
+            {can('platform.billing.manage_subscriptions') && invoice.status === 'open' && invoice.amountPaid === 0 && !voiding && (
+              <Btn small variant="danger" onClick={() => setVoiding(true)}>Void</Btn>
             )}
           </div>
+          {voiding && (
+            <ReasonForm
+              id="void-reason"
+              label="Reason for voiding"
+              note={`Void ${invoice.invoiceNo}? It stays on record with its number, which is never reused. The billing job won't bill this period again; issue it again from the company's page if needed.`}
+              confirmLabel="Void invoice"
+              pending={voidIt.isPending}
+              onConfirm={(reason) => voidIt.mutate(reason)}
+              onCancel={() => setVoiding(false)}
+            />
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10, fontSize: 13 }}>
             <div><div style={labelStyle}>Issued</div>{formatDay(invoice.issueDate)}</div>
@@ -224,22 +255,26 @@ export default function InvoiceModal({ invoiceId, onClose }) {
                         {p.reversedAt ? (
                           <Badge>Reversed: {p.reverseReason}</Badge>
                         ) : can('platform.billing.record_payments') && invoice.status !== 'void' && (
-                          <Btn
-                            small
-                            disabled={reverse.isPending}
-                            onClick={() => {
-                              const reason = ask(`Reverse the payment of ${formatMoney(p.amount, invoice.currency)}? Reason:`);
-                              if (reason) reverse.mutate({ paymentId: p._id, reason });
-                            }}
-                          >
-                            Reverse
-                          </Btn>
+                          <Btn small disabled={reverse.isPending} onClick={() => setReversing(p)}>Reverse</Btn>
                         )}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+            )}
+            {reversing && (
+              <div style={{ marginTop: 10 }}>
+                <ReasonForm
+                  id="reverse-reason"
+                  label="Reason for reversing"
+                  note={`Reverse the payment of ${formatMoney(reversing.amount, invoice.currency)} received ${formatDay(reversing.receivedAt)}? It stays on record, marked reversed.`}
+                  confirmLabel="Reverse payment"
+                  pending={reverse.isPending}
+                  onConfirm={(reason) => reverse.mutate({ paymentId: reversing._id, reason })}
+                  onCancel={() => setReversing(null)}
+                />
+              </div>
             )}
           </div>
         </div>

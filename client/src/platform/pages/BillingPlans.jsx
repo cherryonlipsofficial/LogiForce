@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { listBillingPlans, createBillingPlan, updateBillingPlan, setBillingPlanActive } from '../api/platformApi';
+import {
+  listBillingPlans, createBillingPlan, updateBillingPlan, setBillingPlanActive, getPlatformMeta,
+} from '../api/platformApi';
 import { platformErrorMessage } from '../api/platformAxios';
-import { usePlatformPermission } from '../hooks/usePlatformPermission';
+import { usePlatformCan } from '../hooks/usePlatformPermission';
 import PageHeader from '../../components/ui/PageHeader';
 import Btn from '../../components/ui/Btn';
 import Card from '../../components/ui/Card';
@@ -59,7 +61,7 @@ function PlanModal({ plan, modules, coreModules, onClose }) {
   const [form, setForm] = useState(() => formFrom(plan));
   const [errors, setErrors] = useState(null);
   const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
-  const optional = modules.filter((m) => !coreModules.includes(m));
+  const optional = [...new Set([...modules, ...form.modules])].filter((m) => !coreModules.includes(m));
 
   const mutation = useMutation({
     mutationFn: () => (creating ? createBillingPlan(bodyFrom(form, true)) : updateBillingPlan(plan.key, bodyFrom(form, false))),
@@ -151,11 +153,21 @@ function PlanModal({ plan, modules, coreModules, onClose }) {
 }
 
 export default function BillingPlans() {
-  const canManage = usePlatformPermission('platform.billing.manage_plans');
+  const can = usePlatformCan();
+  const canManage = can('platform.billing.manage_plans');
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(null); // null | 'new' | plan
   const { data, isLoading, error } = useQuery({ queryKey: ['platform', 'billing', 'plans'], queryFn: listBillingPlans });
+  // The module list comes from /meta when this user may read it; the plans
+  // response carries the same list for everyone else.
+  const { data: meta } = useQuery({
+    queryKey: ['platform', 'meta'],
+    queryFn: getPlatformMeta,
+    staleTime: Infinity,
+    enabled: canManage && (can('platform.tenants.view') || can('platform.role_templates.view')),
+  });
   const plans = data?.plans || [];
+  const yesNo = (on, yes = 'Yes') => (on ? <Badge variant="success">{yes}</Badge> : <span style={{ color: 'var(--text3)' }}>No</span>);
 
   const toggle = useMutation({
     mutationFn: (plan) => setBillingPlanActive(plan.key, !plan.isActive),
@@ -183,10 +195,13 @@ export default function BillingPlans() {
               <tr>
                 <th style={thStyle}>Plan</th>
                 {CYCLES.map((c) => <th key={c} style={{ ...thStyle, textAlign: 'right' }}>{CYCLE_LABELS[c]}</th>)}
-                <th style={thStyle}>Drivers</th>
+                <th style={{ ...thStyle, textAlign: 'right' }}>Per driver / mo</th>
+                <th style={{ ...thStyle, textAlign: 'right' }}>Drivers incl.</th>
                 <th style={thStyle}>Users</th>
                 <th style={thStyle}>Trial</th>
-                <th style={thStyle}>Status</th>
+                <th style={thStyle}>Public</th>
+                <th style={thStyle}>Active</th>
+                <th style={{ ...thStyle, textAlign: 'right' }}>Subscribers</th>
                 {canManage && <th style={thStyle} />}
               </tr>
             </thead>
@@ -202,17 +217,15 @@ export default function BillingPlans() {
                       {p.prices?.[c] === null || p.prices?.[c] === undefined ? <span style={{ color: 'var(--text3)' }}>—</span> : formatMoney(p.prices[c], p.currency)}
                     </td>
                   ))}
-                  <td style={{ ...tdStyle, color: 'var(--text2)', whiteSpace: 'nowrap' }}>
-                    {p.perDriver?.included || 0} incl.{p.perDriver?.price ? `, then ${formatMoney(p.perDriver.price)}/mo each` : ''}
+                  <td style={{ ...tdStyle, textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text2)' }}>
+                    {p.perDriver?.price ? formatMoney(p.perDriver.price, p.currency) : '—'}
                   </td>
+                  <td style={{ ...tdStyle, textAlign: 'right', color: 'var(--text2)' }}>{p.perDriver?.price ? (p.perDriver?.included || 0) : '—'}</td>
                   <td style={{ ...tdStyle, color: 'var(--text2)' }}>{p.limits?.maxUsers ?? 'No limit'}</td>
-                  <td style={{ ...tdStyle, color: 'var(--text2)' }}>{p.trialDays ? `${p.trialDays} days` : '—'}</td>
-                  <td style={tdStyle}>
-                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                      <Badge variant={p.isActive ? 'success' : 'default'}>{p.isActive ? 'Active' : 'Inactive'}</Badge>
-                      {p.isPublic && <Badge variant="info">Website</Badge>}
-                    </div>
-                  </td>
+                  <td style={{ ...tdStyle, color: 'var(--text2)', whiteSpace: 'nowrap' }}>{p.trialDays ? `${p.trialDays} days` : '—'}</td>
+                  <td style={tdStyle}>{yesNo(p.isPublic, 'Website')}</td>
+                  <td style={tdStyle}>{p.isActive ? <Badge variant="success">Active</Badge> : <Badge>Inactive</Badge>}</td>
+                  <td style={{ ...tdStyle, textAlign: 'right' }}>{p.subscriberCount ?? 0}</td>
                   {canManage && (
                     <td style={{ ...tdStyle, textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <Btn small onClick={() => setEditing(p)}>Edit</Btn>
@@ -230,8 +243,8 @@ export default function BillingPlans() {
       {editing && (
         <PlanModal
           plan={editing === 'new' ? null : editing}
-          modules={data?.modules || []}
-          coreModules={data?.coreModules || []}
+          modules={meta?.modules || data?.modules || []}
+          coreModules={meta?.coreModules || data?.coreModules || []}
           onClose={() => setEditing(null)}
         />
       )}
