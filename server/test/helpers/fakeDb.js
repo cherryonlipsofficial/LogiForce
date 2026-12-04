@@ -1,7 +1,8 @@
 /**
  * Minimal in-memory stand-ins for Mongoose models, for tests that must not need
  * MongoDB. Supports the filters and updates the platform code uses: equality
- * (arrays: "contains"), RegExp values, dotted paths, $or, $and, $ne, $in, $nin,
+ * (arrays: "contains"), RegExp values, dotted paths (also through arrays of
+ * subdocuments: 'payments.receivedAt' matches when any payment does), $or, $and, $ne, $in, $nin,
  * $gt, $gte, $lt, $lte, $exists, $regex (+ $options); $set, $setOnInsert,
  * $inc, $unset, $push (+ $each); upsert (updateOne, findOneAndUpdate).
  * Unique fields can be partial, like a partialFilterExpression:
@@ -64,10 +65,22 @@ const matchesValue = (actual, cond) => {
   });
 };
 
+// Every value at `path`, descending into arrays of subdocuments as MongoDB does.
+const getPathValues = (doc, path) => path.split('.').reduce((values, k) => values.flatMap((v) => {
+  if (v == null) return [];
+  if (Array.isArray(v) && !/^\d+$/.test(k)) return v.map((item) => item?.[k]).filter((x) => x !== undefined);
+  return v[k] === undefined ? [] : [v[k]];
+}), [doc]);
+
 const matches = (doc, filter = {}) => Object.entries(filter).every(([path, cond]) => {
   if (path === '$or') return cond.some((f) => matches(doc, f));
   if (path === '$and') return cond.every((f) => matches(doc, f));
-  return matchesValue(getPath(doc, path), cond);
+  const value = getPath(doc, path);
+  if (value === undefined && path.includes('.')) {
+    const values = getPathValues(doc, path);
+    if (values.length) return values.some((v) => matchesValue(v, cond));
+  }
+  return matchesValue(value, cond);
 });
 
 const unsetPath = (doc, path) => {

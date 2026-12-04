@@ -151,6 +151,12 @@ subscriptionInvoiceSchema.index(
 subscriptionInvoiceSchema.index({ tenantKey: 1, issueDate: -1 });
 subscriptionInvoiceSchema.index({ subscriptionId: 1, 'period.start': 1 });
 subscriptionInvoiceSchema.index({ status: 1, dueDate: 1 });
+// Platform dashboard (billing/billingDashboard.service.js): invoiced per month and
+// VAT per quarter read every company's invoices by issue date (the index above
+// starts with tenantKey, so it can't serve them); collected per month reads
+// payments by the date they were received.
+subscriptionInvoiceSchema.index({ issueDate: -1 });
+subscriptionInvoiceSchema.index({ 'payments.receivedAt': -1 });
 
 subscriptionInvoiceSchema.pre('validate', function () {
   if (this.period?.start && this.period?.end && this.period.end <= this.period.start) {
