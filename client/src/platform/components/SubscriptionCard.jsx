@@ -1,9 +1,10 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
   getSubscription, listBillingPlans, startSubscription, updateSubscription, changeSubscriptionPlan,
-  clearPendingPlanChange, cancelSubscription, undoCancelSubscription,
+  clearPendingPlanChange, cancelSubscription, undoCancelSubscription, issueCurrentInvoice,
 } from '../api/platformApi';
 import { platformErrorMessage } from '../api/platformAxios';
 import { usePlatformCan } from '../hooks/usePlatformPermission';
@@ -16,7 +17,9 @@ import InvoiceModal from './InvoiceModal';
 import {
   inputStyle, labelStyle, sectionTitle, tableStyle, thStyle, tdStyle, errorBox, noteBox,
 } from './styles';
-import { CYCLES, CYCLE_LABELS, formatMoney, formatDay, priceLabel, lastDay } from './billingFormat';
+import {
+  CYCLES, CYCLE_LABELS, formatMoney, formatDay, priceLabel, lastDay, todayIso,
+} from './billingFormat';
 import { SubscriptionStatusBadge, InvoiceStatusBadge } from './billingBadges';
 
 const CONTACT = [['name', 'Legal name'], ['email', 'Billing email'], ['phone', 'Phone'], ['address', 'Address'], ['trn', 'TRN']];
@@ -53,9 +56,11 @@ function PlanPicker({ plans, planKey, cycle, onChange }) {
   );
 }
 
-function StartModal({ tenant, plans, onClose, onDone }) {
+function StartModal({
+  tenant, plans, canApplyAccess, onClose, onDone,
+}) {
   const [form, setForm] = useState({
-    planKey: '', billingCycle: '', trialDays: '', discountPercent: '0', notes: '',
+    planKey: '', billingCycle: '', trialDays: '', discountPercent: '0', notes: '', applyPlanAccess: false,
     contact: {
       name: tenant.name || '', email: tenant.contact?.email || tenant.adminEmail || '', phone: tenant.contact?.phone || '', address: '', trn: '',
     },
@@ -70,6 +75,7 @@ function StartModal({ tenant, plans, onClose, onDone }) {
       discountPercent: Number(form.discountPercent || 0),
       billingContact: form.contact,
       notes: form.notes,
+      ...(canApplyAccess && form.applyPlanAccess ? { applyPlanAccess: true } : {}),
     }),
     onSuccess: (res) => {
       if (res.invoiceError) toast.error(`Subscription started, but the first invoice wasn't issued yet: ${res.invoiceError}. The billing job will retry.`);
@@ -81,10 +87,15 @@ function StartModal({ tenant, plans, onClose, onDone }) {
   });
   const trial = form.trialDays === '' ? (plan?.trialDays || 0) : Number(form.trialDays);
   return (
-    <Modal title={`Start a subscription for ${tenant.name}`} onClose={mutation.isPending ? undefined : onClose} width={600}>
+    <Modal title={`Put ${tenant.name} on a plan`} onClose={mutation.isPending ? undefined : onClose} width={600}>
       <form onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <PlanPicker plans={plans} planKey={form.planKey} cycle={form.billingCycle} onChange={(planKey, billingCycle) => setForm((f) => ({ ...f, planKey, billingCycle }))} />
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+          <div>
+            <label style={labelStyle} htmlFor="ss-start">Start date</label>
+            <input id="ss-start" type="date" value={todayIso()} disabled style={inputStyle} />
+            <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 4 }}>Always today (UTC)</div>
+          </div>
           <div>
             <label style={labelStyle} htmlFor="ss-trial">Trial days</label>
             <input id="ss-trial" type="number" min="0" max="365" step="1" placeholder={String(plan?.trialDays || 0)} value={form.trialDays} onChange={(e) => setForm((f) => ({ ...f, trialDays: e.target.value }))} style={inputStyle} />
@@ -106,6 +117,19 @@ function StartModal({ tenant, plans, onClose, onDone }) {
           <label style={labelStyle} htmlFor="ss-notes">Notes (staff only)</label>
           <input id="ss-notes" value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} style={inputStyle} />
         </div>
+        {canApplyAccess && (
+          <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13 }}>
+            <input type="checkbox" checked={form.applyPlanAccess} onChange={(e) => setForm((f) => ({ ...f, applyPlanAccess: e.target.checked }))} style={{ width: 'auto', margin: '3px 0 0' }} />
+            <span>
+              Apply the plan&apos;s modules and user limit to the company
+              <div style={{ fontSize: 12, color: 'var(--text3)' }}>
+                {plan
+                  ? `Modules: ${plan.modules?.length ? plan.modules.join(', ') : 'none besides core'} · user limit: ${plan.limits?.maxUsers ?? 'none'}. Replaces the company's current modules and limit.`
+                  : 'Replaces the company\'s current modules and user limit with the plan\'s.'}
+              </div>
+            </span>
+          </label>
+        )}
         {plan && (
           <div style={noteBox}>
             {trial > 0
@@ -247,6 +271,7 @@ export default function SubscriptionCard({ tenant }) {
   const can = usePlatformCan();
   const canManage = can('platform.billing.manage_subscriptions');
   const queryClient = useQueryClient();
+  const canApplyAccess = can('platform.tenants.manage_modules') && can('platform.tenants.edit');
   const [modal, setModal] = useState(null); // 'start' | 'change' | 'cancel' | 'edit'
   const [invoiceId, setInvoiceId] = useState(null);
 
@@ -264,6 +289,8 @@ export default function SubscriptionCard({ tenant }) {
     setModal(null);
     queryClient.invalidateQueries({ queryKey: ['platform', 'billing'] });
     queryClient.invalidateQueries({ queryKey: ['platform', 'audit'] });
+    // Applying a plan's access changes the company's modules and user limit.
+    queryClient.invalidateQueries({ queryKey: ['platform', 'tenant', tenant.key] });
   };
   const clearChange = useMutation({
     mutationFn: () => clearPendingPlanChange(tenant.key),
@@ -274,6 +301,16 @@ export default function SubscriptionCard({ tenant }) {
     mutationFn: () => undoCancelSubscription(tenant.key),
     onSuccess: () => { toast.success('The subscription continues'); refresh(); },
     onError: (err) => toast.error(platformErrorMessage(err)),
+  });
+  const issue = useMutation({
+    mutationFn: () => issueCurrentInvoice(tenant.key),
+    onSuccess: (res) => {
+      if (res.created) toast.success(`${res.invoice.invoiceNo} issued`);
+      else toast.success(`This period is already billed: ${res.invoice.invoiceNo}`);
+      refresh();
+      setInvoiceId(res.invoice._id);
+    },
+    onError: (err) => toast.error(platformErrorMessage(err, 'Could not issue the invoice')),
   });
 
   const none = error?.response?.status === 404;
@@ -288,13 +325,16 @@ export default function SubscriptionCard({ tenant }) {
         {sub && <SubscriptionStatusBadge status={sub.status} />}
         {sub?.suspendedForNonPayment && <Badge variant="danger">Suspended for non-payment</Badge>}
         <div style={{ flex: 1 }} />
-        {canStart && <Btn small variant="primary" onClick={() => setModal('start')}>{sub ? 'Start again' : 'Start subscription'}</Btn>}
+        {canStart && <Btn small variant="primary" onClick={() => setModal('start')}>{sub ? 'Put on a plan again' : 'Put on plan'}</Btn>}
         {canManage && live && (
           <>
-            <Btn small onClick={() => setModal('edit')}>Edit</Btn>
+            {sub.status !== 'trialing' && tenant.status === 'active' && (
+              <Btn small disabled={issue.isPending} onClick={() => issue.mutate()}>{issue.isPending ? 'Issuing…' : 'Issue current invoice'}</Btn>
+            )}
+            <Btn small onClick={() => setModal('edit')}>Discount &amp; contact</Btn>
             <Btn small onClick={() => setModal('change')}>Change plan</Btn>
             {sub.cancelAtPeriodEnd
-              ? <Btn small disabled={undo.isPending} onClick={() => undo.mutate()}>Undo cancel</Btn>
+              ? <Btn small variant="success" disabled={undo.isPending} onClick={() => undo.mutate()}>Resume</Btn>
               : <Btn small variant="danger" onClick={() => setModal('cancel')}>Cancel</Btn>}
           </>
         )}
@@ -331,6 +371,16 @@ export default function SubscriptionCard({ tenant }) {
             )}
             {sub.status === 'past_due' && <div style={errorBox}>An invoice is past its due date.</div>}
             {sub.notes && <div style={{ fontSize: 12, color: 'var(--text3)' }}>Notes: {sub.notes}</div>}
+            <div style={{ display: 'flex', alignItems: 'center', marginTop: 4 }}>
+              <div style={{ ...sectionTitle, marginBottom: 0 }}>Invoices</div>
+              <div style={{ flex: 1 }} />
+              {data.invoices.length > 0 && (
+                <Link to={`/platform/billing/invoices?tenantKey=${encodeURIComponent(tenant.key)}`} style={{ fontSize: 12, color: 'var(--accent)' }}>Open in Invoices</Link>
+              )}
+            </div>
+            {data.invoices.length === 0 && (
+              <div style={{ fontSize: 12, color: 'var(--text3)' }}>{sub.status === 'trialing' ? 'No invoice yet: the first is issued when the trial ends.' : 'No invoice yet.'}</div>
+            )}
             {data.invoices.length > 0 && (
               <table style={tableStyle}>
                 <thead>
@@ -361,7 +411,7 @@ export default function SubscriptionCard({ tenant }) {
         )}
       </div>
 
-      {modal === 'start' && <StartModal tenant={tenant} plans={activePlans} onClose={() => setModal(null)} onDone={refresh} />}
+      {modal === 'start' && <StartModal tenant={tenant} plans={activePlans} canApplyAccess={canApplyAccess} onClose={() => setModal(null)} onDone={refresh} />}
       {modal === 'change' && <ChangePlanModal sub={sub} plans={activePlans} onClose={() => setModal(null)} onDone={refresh} />}
       {modal === 'cancel' && <CancelModal sub={sub} onClose={() => setModal(null)} onDone={refresh} />}
       {modal === 'edit' && <EditModal sub={sub} onClose={() => setModal(null)} onDone={refresh} />}

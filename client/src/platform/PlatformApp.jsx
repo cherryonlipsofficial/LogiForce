@@ -32,6 +32,19 @@ function Home() {
   return <Navigate to={first.to} replace />;
 }
 
+// A page only for holders of `perm`. The server refuses its requests anyway;
+// this shows a plain message instead of a page of errors.
+function Allowed({ perm, children }) {
+  const can = usePlatformCan();
+  if (can(perm)) return children;
+  return (
+    <div style={{ fontSize: 13, color: 'var(--text2)' }}>
+      This page needs a permission your platform role doesn&apos;t have. Ask a Platform Owner.
+    </div>
+  );
+}
+const billing = (page) => <Allowed perm="platform.billing.view">{page}</Allowed>;
+
 // Everything under /platform/*. Mounted outside the company AuthProvider, so
 // the two sessions never see each other.
 export default function PlatformApp() {
@@ -49,11 +62,11 @@ export default function PlatformApp() {
           <Route path="users" element={<PlatformUsers />} />
           <Route path="access-roles" element={<PlatformAccessRoles />} />
           <Route path="audit" element={<AuditLog />} />
-          <Route path="signups" element={<SignupRequests />} />
-          <Route path="billing/subscriptions" element={<BillingSubscriptions />} />
-          <Route path="billing/invoices" element={<BillingInvoices />} />
-          <Route path="billing/plans" element={<BillingPlans />} />
-          <Route path="billing/settings" element={<BillingSettings />} />
+          <Route path="signups" element={billing(<SignupRequests />)} />
+          <Route path="billing/plans" element={billing(<BillingPlans />)} />
+          <Route path="billing/subscriptions" element={billing(<BillingSubscriptions />)} />
+          <Route path="billing/invoices" element={billing(<BillingInvoices />)} />
+          <Route path="billing/settings" element={billing(<BillingSettings />)} />
           <Route path="*" element={<Navigate to="/platform" replace />} />
         </Route>
       </Routes>
