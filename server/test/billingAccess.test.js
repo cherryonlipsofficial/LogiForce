@@ -149,7 +149,18 @@ const call = async (method, path, { body, as, headers = {} } = {}) => {
 
 const today = () => new Date().toISOString();
 const ROUTES = [
-  { method: 'GET', path: () => '/platform/billing/plans', perms: ['platform.billing.view'] },
+  {
+    method: 'GET',
+    path: () => '/platform/billing/summary',
+    perms: ['platform.billing.view'],
+    check: (res) => assert.equal(res.body.summary.placeholder, true),
+  },
+  {
+    method: 'GET',
+    path: () => '/platform/billing/plans',
+    perms: ['platform.billing.view'],
+    check: (res) => assert.equal(res.body.plans.find((p) => p.key === 'growth').subscriberCount, 1),
+  },
   {
     method: 'POST',
     path: () => '/platform/billing/plans',
@@ -272,6 +283,17 @@ describe('console billing routes: 401 / 403 / allowed with the permission', () =
         assert.equal(allowed.body.success, true);
       }
       route.check?.(allowed);
+    });
+  }
+
+  // Every write (anything but GET), done by the Platform Owner on a fresh state.
+  for (const route of ROUTES.filter((r) => r.method !== 'GET' && r.path.toString().includes('/billing/'))) {
+    const name = `${route.method} ${route.path.toString().match(/`?['`](\/[^'`]*)['`]/)?.[1] || ''}`;
+    test(`the Owner is allowed: ${name}`, async () => {
+      if (route.prepare) await route.prepare();
+      const res = await call(route.method, route.path(), { body: route.body?.(), as: owner });
+      assert.equal(res.status, route.ok || 200, JSON.stringify(res.body));
+      assert.equal(res.body.success, true);
     });
   }
 

@@ -4,6 +4,7 @@
  *   getBillingSettings     GET   /api/platform/billing/settings   (step 3)
  *   updateBillingSettings  PATCH /api/platform/billing/settings   (step 3)
  *   assertCanIssue         before any invoice is issued
+ *   nextInvoiceNumber      the next number of a prefix and year (atomic counter)
  *
  * One document ({ key: 'default' }); until it exists, the defaults apply.
  */
@@ -11,8 +12,10 @@ const platformModels = require('../models');
 const {
   BILLING_SETTINGS_KEY, DEFAULT_BILLING_SETTINGS,
 } = require('../models/BillingSettings');
+const { invoiceCounterId } = require('../models/PlatformCounter');
 const { SYSTEM_ACTOR } = require('../services/platformUser.service');
 const { conflict } = require('../errors');
+const { formatInvoiceNo } = require('./billingMath');
 const {
   checkDoc, assertKnownFields, pick, changedFields,
 } = require('./schemaCheck');
@@ -90,6 +93,23 @@ const updateBillingSettings = async ({ body = {}, actor = SYSTEM_ACTOR, req } = 
   return { settings: withDefaults(saved), changed };
 };
 
+/**
+ * Next invoice number for `prefix` in `year` ('LF-2026-00001'), from an atomic
+ * counter per prefix and year, so two servers never get the same number and
+ * each year starts again at 1. The prefix and year are checked before the
+ * counter moves, so a bad one never uses up a number.
+ */
+const nextInvoiceNumber = async (prefix, year) => {
+  formatInvoiceNo(prefix, year, 1);
+  const { PlatformCounter } = platformModels.getPlatformModels();
+  const counter = await PlatformCounter.findOneAndUpdate(
+    { _id: invoiceCounterId(prefix, year) },
+    { $inc: { seq: 1 } },
+    { upsert: true, new: true }
+  ).lean();
+  return formatInvoiceNo(prefix, year, counter.seq);
+};
+
 module.exports = {
-  SETTINGS_FIELDS, getBillingSettings, updateBillingSettings, assertCanIssue,
+  SETTINGS_FIELDS, getBillingSettings, updateBillingSettings, assertCanIssue, nextInvoiceNumber,
 };

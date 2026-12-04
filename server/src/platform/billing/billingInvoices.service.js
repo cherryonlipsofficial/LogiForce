@@ -19,11 +19,10 @@ const connectionManager = require('../../config/connectionManager');
 const { getModelForConnection } = require('../../config/modelRegistry');
 const { mapTenantRecord } = require('../../config/tenants');
 const platformModels = require('../models');
-const { invoiceCounterId } = require('../models/PlatformCounter');
 const {
-  startOfUtcDay, addDays, periodLabel, periodKeyFor, computeInvoice, formatInvoiceNo,
+  startOfUtcDay, addDays, periodLabel, periodKeyFor, computeInvoice,
 } = require('./billingMath');
-const { getBillingSettings, assertCanIssue } = require('./billingSettings.service');
+const { getBillingSettings, assertCanIssue, nextInvoiceNumber } = require('./billingSettings.service');
 const { BILLING_ACTOR, refreshDunning, isOverdue } = require('./billingDunning');
 const { INVOICE_STATUSES } = require('../models/billingShared');
 const { renderInvoicePdf } = require('./billingInvoicePdf');
@@ -44,16 +43,8 @@ const countActiveDrivers = async (tenant) => {
   return Driver.countDocuments({ status: 'active' });
 };
 
-/** Next invoice number for `prefix` in `year`, from an atomic counter. */
-const allocateInvoiceNo = async (prefix, year) => {
-  const { PlatformCounter } = platformModels.getPlatformModels();
-  const counter = await PlatformCounter.findOneAndUpdate(
-    { _id: invoiceCounterId(prefix, year) },
-    { $inc: { seq: 1 } },
-    { upsert: true, new: true }
-  ).lean();
-  return formatInvoiceNo(prefix, year, counter.seq);
-};
+/** Next invoice number for `prefix` in `year` (billingSettings.service#nextInvoiceNumber). */
+const allocateInvoiceNo = nextInvoiceNumber;
 
 /** Why the current period of `sub` is billed. */
 const invoiceReasonFor = (sub) => {

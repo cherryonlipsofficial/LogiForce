@@ -371,7 +371,8 @@ Platform Owner gets them all automatically. Client Support's defaults are unchan
 
 | Method | Endpoint | Permission |
 |---|---|---|
-| GET | `/billing/plans` | `billing.view` |
+| GET | `/billing/summary` (placeholders for now: every figure `null`) | `billing.view` |
+| GET | `/billing/plans` (each with `subscriberCount`: trialing, active or past-due companies on it) | `billing.view` |
 | POST, PATCH | `/billing/plans`, `/billing/plans/:key` | `billing.manage_plans` |
 | POST | `/billing/plans/:key/activate`, `/deactivate` | `billing.manage_plans` |
 | GET | `/billing/subscriptions?status=&search=` (each with `tenant { key, name, status }`) | `billing.view` |
@@ -461,8 +462,8 @@ All new code in `server/src/platform/billing/`.
 | File | Change |
 |---|---|
 | `schemaCheck.js` | **new.** Validates and casts input with the real schemas on a never-opened connection, so services and their fake-DB tests share one set of rules. |
-| `billingSettings.service.js` | **new.** `getBillingSettings()` (defaults merged), `updateBillingSettings()` (validated, audited), `assertCanIssue()`. |
-| `billingPlans.service.js` | **new.** `listPlans`, `getPlan`, `createPlan`, `updatePlan`, `setPlanActive`, `listPublicPlans`. |
+| `billingSettings.service.js` | **new.** `getBillingSettings()` (defaults merged), `updateBillingSettings()` (validated, audited), `assertCanIssue()`, `nextInvoiceNumber(prefix, year)` (§5.6; `billingInvoices.allocateInvoiceNo` is the same function). |
+| `billingPlans.service.js` | **new.** `listPlans` (+ `subscriberCount`), `getPlan`, `createPlan`, `updatePlan`, `setPlanActive`, `listPublicPlans`, `findSubscribablePlan(key, cycle)` (active and offering the cycle; `billingSubscriptions.usablePlan` is the same function). |
 | `billingInvoices.service.js` | **new.** `countActiveDrivers`, `allocateInvoiceNo`, `issueInvoice`, `voidInvoice`, `emailInvoice`, `invoicePdf`, `currentPeriodInvoice`. |
 | `billingPayments.service.js` | **new.** `recordPayment`, `reversePayment`. |
 | `billingDunning.js` | **new.** `refreshDunning(subscription, now)` (§4.5), `isOverdue`, `isPastGrace`, `BILLING_ACTOR` (`system:billing`). |

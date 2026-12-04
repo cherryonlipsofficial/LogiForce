@@ -1,17 +1,19 @@
 /**
  * Subscription plans.
  *
- *   listPlans, getPlan        GET  /api/platform/billing/plans[/:key]            (step 3)
+ *   listPlans, getPlan        GET  /api/platform/billing/plans[/:key]  (listPlans: + subscriberCount)
  *   createPlan                POST /api/platform/billing/plans
  *   updatePlan                PATCH /api/platform/billing/plans/:key
  *   setPlanActive             POST /api/platform/billing/plans/:key/activate | /deactivate
  *   listPublicPlans           GET  /api/platform/public/plans (website)
+ *   findSubscribablePlan      a plan a company can start on or move to now
  *
  * Plans are never deleted: a deactivated plan takes no new subscriptions and
  * existing subscribers keep the prices they were snapshotted with.
  */
 const platformModels = require('../models');
 const { BILLING_CYCLES } = require('./billingMath');
+const { LIVE_SUBSCRIPTION_STATUSES } = require('../models/billingShared');
 const { SYSTEM_ACTOR } = require('../services/platformUser.service');
 const { notFound, badRequest, conflict } = require('../errors');
 const {
@@ -46,11 +48,20 @@ const findPlanOr404 = async (key) => {
   return plan;
 };
 
+/**
+ * Every plan (or only active ones), each with `subscriberCount`: the companies
+ * on it now (trialing, active or past due; not cancelled ones).
+ */
 const listPlans = async ({ includeInactive = true } = {}) => {
-  const { SubscriptionPlan } = platformModels.getPlatformModels();
+  const { SubscriptionPlan, TenantSubscription } = platformModels.getPlatformModels();
   const filter = includeInactive ? {} : { isActive: true };
-  const plans = await SubscriptionPlan.find(filter).sort({ sortOrder: 1, name: 1 }).lean();
-  return { plans: plans.map(planView) };
+  const [plans, live] = await Promise.all([
+    SubscriptionPlan.find(filter).sort({ sortOrder: 1, name: 1 }).lean(),
+    TenantSubscription.find({ status: { $in: LIVE_SUBSCRIPTION_STATUSES } }).select('planKey').lean(),
+  ]);
+  const counts = new Map();
+  for (const { planKey } of live) counts.set(planKey, (counts.get(planKey) || 0) + 1);
+  return { plans: plans.map((p) => ({ ...planView(p), subscriberCount: counts.get(p.key) || 0 })) };
 };
 
 const getPlan = async (key) => ({ plan: planView(await findPlanOr404(key)) });
@@ -145,6 +156,20 @@ const setPlanActive = async ({ key, active, actor = SYSTEM_ACTOR, req } = {}) =>
   return { plan: planView(saved), changed: ['isActive'] };
 };
 
+/**
+ * The plan, if a company can be put on it now with `cycle`.
+ * @throws 400 bad cycle, 404 no such plan, 409 PLAN_INACTIVE, 409 PLAN_CYCLE_NOT_OFFERED
+ */
+const findSubscribablePlan = async (key, cycle) => {
+  if (!BILLING_CYCLES.includes(cycle)) throw badRequest(`billingCycle must be one of ${BILLING_CYCLES.join(', ')}`);
+  const plan = await findPlanOr404(key);
+  if (!plan.isActive) throw conflict('PLAN_INACTIVE', `Plan "${plan.key}" is inactive.`);
+  if (plan.prices?.[cycle] === null || plan.prices?.[cycle] === undefined) {
+    throw conflict('PLAN_CYCLE_NOT_OFFERED', `Plan "${plan.key}" is not offered ${cycle}.`);
+  }
+  return plan;
+};
+
 /** Active, public plans as the website shows them: only the cycles offered. */
 const listPublicPlans = async () => {
   const { SubscriptionPlan } = platformModels.getPlatformModels();
@@ -175,4 +200,5 @@ module.exports = {
   updatePlan,
   setPlanActive,
   listPublicPlans,
+  findSubscribablePlan,
 };
