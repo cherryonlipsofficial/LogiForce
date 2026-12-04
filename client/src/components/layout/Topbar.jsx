@@ -455,7 +455,7 @@ const Topbar = ({ page, onMenuToggle, showMenuButton }) => {
           </h1>
           {!isMobile && (
             <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 1 }}>
-              March 2026 · UAE/GCC Operations
+              {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })} · UAE/GCC Operations
             </div>
           )}
         </div>

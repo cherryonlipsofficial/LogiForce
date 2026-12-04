@@ -228,3 +228,7 @@ export const getTrend = (params) =>
 
 export const getSimInventory = (params) =>
   axiosInstance.get('/reports/sim-inventory', { params }).then(r => r.data);
+
+// ── Dashboard ──
+export const getDashboardSummary = (params) =>
+  axiosInstance.get('/reports/dashboard-summary', { params }).then(r => r.data);

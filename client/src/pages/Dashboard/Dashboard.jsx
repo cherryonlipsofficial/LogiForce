@@ -17,7 +17,7 @@ import StatusBadge from '../../components/ui/StatusBadge';
 import SectionHeader from '../../components/ui/SectionHeader';
 import Btn from '../../components/ui/Btn';
 import LoadingSpinner from '../../components/ui/LoadingSpinner';
-import { getPayrollSummary, getFleetUtilisation, getProjectPipeline } from '../../api/reportsApi';
+import { getDashboardSummary, getFleetUtilisation, getProjectPipeline } from '../../api/reportsApi';
 import { getInactiveUsers } from '../../api/usersApi';
 import { getInvoices } from '../../api/invoicesApi';
 import { getExpiringContracts, getFleetSummary } from '../../api/vehiclesApi';
@@ -35,6 +35,24 @@ const FLEET_COLORS = {
   maintenance: '#fbbf24',
   offHired: '#f87171',
 };
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const CLIENT_COLORS = ['#4f8ef7', '#1DB388', '#7c5ff0', '#fbbf24', '#f87171'];
+const DEDUCTION_COLORS = ['#f87171', '#fbbf24', '#7c5ff0', '#4f8ef7', '#1DB388', '#555c70'];
+
+const formatAed = (v = 0) => {
+  const abs = Math.abs(v);
+  if (abs >= 1000000) return `AED ${(v / 1000000).toFixed(2).replace(/\.?0+$/, '')}M`;
+  if (abs >= 1000) return `AED ${(v / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return `AED ${Math.round(v).toLocaleString()}`;
+};
+
+const formatChange = (pct, prevLabel) =>
+  pct == null ? `No data for ${prevLabel}` : `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% vs ${prevLabel}`;
+
+const EmptyState = ({ children }) => (
+  <div style={{ fontSize: 12, color: 'var(--text3)', padding: '12px 0' }}>{children}</div>
+);
 
 const ChartTip = ({ active, payload, label }) => {
   if (!active || !payload?.length) return null;
@@ -70,16 +88,15 @@ const Dashboard = () => {
   const { hasPermission } = useAuth();
   const canApproveExtensions = hasPermission('guarantee_passports.approve_extension');
   const canActivateUsers = hasPermission('users.view') && hasPermission('users.edit');
-  const now = new Date();
   const { data: summaryData, isLoading: summaryLoading } = useQuery({
-    queryKey: ['payrollSummary', now.getFullYear(), now.getMonth() + 1],
-    queryFn: () => getPayrollSummary({ year: now.getFullYear(), month: now.getMonth() + 1 }),
+    queryKey: ['dashboardSummary'],
+    queryFn: () => getDashboardSummary(),
     retry: 1,
-    onError: () => toast.error('Failed to load payroll summary'),
+    onError: () => toast.error('Failed to load dashboard summary'),
   });
 
-  const { data: invoiceData, isLoading: invoiceLoading } = useQuery({
-    queryKey: ['invoices'],
+  const { data: invoiceData } = useQuery({
+    queryKey: ['invoices', 'dashboard'],
     queryFn: () => getInvoices({ limit: 5 }),
     retry: 1,
     onError: () => toast.error('Failed to load invoices'),
@@ -156,10 +173,21 @@ const Dashboard = () => {
 
   const contractAlerts = expiringContracts;
 
-  const trend = summaryData?.data?.trend || [];
-  const deductions = summaryData?.data?.deductions || [];
+  const summary = summaryData?.data || {};
+  const now = new Date();
+  const period = summary.period || { year: now.getFullYear(), month: now.getMonth() + 1 };
+  const monthLabel = MONTH_NAMES[period.month - 1];
+  const prevMonthLabel = MONTH_NAMES[(period.month + 10) % 12];
+  const totals = summary.totals || { gross: 0, deductions: 0, net: 0, driverCount: 0 };
+  const outstanding = summary.outstandingInvoices || { amount: 0, pending: 0, overdue: 0 };
+  const trend = summary.trend || [];
+  const hasTrendData = trend.some((t) => t.gross > 0 || t.net > 0);
+  const deductions = summary.deductions || [];
+  const byClient = summary.byClient || [];
+  const maxClientValue = byClient.reduce((m, c) => Math.max(m, c.value), 0);
   const invoices = invoiceData?.data || [];
-  const alerts = summaryData?.data?.alerts || [];
+  const alerts = summary.attendanceAlerts?.items || [];
+  const alertTotal = summary.attendanceAlerts?.total || 0;
   const total = deductions.reduce((a, b) => a + b.value, 0);
 
   return (
@@ -213,10 +241,29 @@ const Dashboard = () => {
 
       {/* KPI row */}
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2,1fr)' : isTablet ? 'repeat(2,1fr)' : 'repeat(4,1fr)', gap: 12 }}>
-        <KpiCard label="Gross payroll" value="AED 3.2M" sub="+4.1% vs Feb" />
-        <KpiCard label="Total deductions" value="AED 410K" sub="-2.3% vs Feb" color="#fbbf24" />
-        <KpiCard label="Net payout" value="AED 2.79M" sub="1,240 active drivers" color="#4ade80" />
-        <KpiCard label="Outstanding invoices" value="AED 640K" sub="3 pending · 1 overdue" color="#f87171" />
+        <KpiCard
+          label={`Gross payroll — ${monthLabel}`}
+          value={formatAed(totals.gross)}
+          sub={formatChange(totals.grossChangePct, prevMonthLabel)}
+        />
+        <KpiCard
+          label="Total deductions"
+          value={formatAed(totals.deductions)}
+          sub={formatChange(totals.deductionsChangePct, prevMonthLabel)}
+          color="#fbbf24"
+        />
+        <KpiCard
+          label="Net payout"
+          value={formatAed(totals.net)}
+          sub={`${totals.driverCount.toLocaleString()} driver${totals.driverCount === 1 ? '' : 's'} paid`}
+          color="#4ade80"
+        />
+        <KpiCard
+          label="Outstanding invoices"
+          value={formatAed(outstanding.amount)}
+          sub={`${outstanding.pending} pending · ${outstanding.overdue} overdue`}
+          color="#f87171"
+        />
       </div>
 
       {/* Charts row */}
@@ -225,6 +272,8 @@ const Dashboard = () => {
           <SectionHeader title="6-month payroll trend" />
           {summaryLoading ? (
             <LoadingSpinner />
+          ) : !hasTrendData ? (
+            <EmptyState>No salary runs recorded yet. Run payroll to see the trend.</EmptyState>
           ) : (
             <div style={{ overflowX: 'auto' }}>
               <div style={{ minWidth: 500 }}>
@@ -252,20 +301,21 @@ const Dashboard = () => {
           )}
         </Card>
         <Card>
-          <SectionHeader title="Deduction breakdown — Mar" />
+          <SectionHeader title={`Deduction breakdown — ${monthLabel}`} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-            {deductions.map((d) => {
+            {deductions.length === 0 && <EmptyState>No deductions recorded for {monthLabel}.</EmptyState>}
+            {deductions.map((d, i) => {
               const pct = Math.round((d.value / total) * 100);
               return (
                 <div key={d.name}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 5 }}>
                     <span style={{ color: 'var(--text2)' }}>{d.name}</span>
                     <span style={{ color: 'var(--text)', fontFamily: 'var(--mono)', fontSize: 11 }}>
-                      AED {(d.value / 1000).toFixed(0)}K
+                      {formatAed(d.value)}
                     </span>
                   </div>
                   <div style={{ height: 5, background: 'var(--surface3)', borderRadius: 3, overflow: 'hidden' }}>
-                    <div style={{ width: pct + '%', height: '100%', background: d.color, borderRadius: 3 }} />
+                    <div style={{ width: pct + '%', height: '100%', background: DEDUCTION_COLORS[i % DEDUCTION_COLORS.length], borderRadius: 3 }} />
                   </div>
                 </div>
               );
@@ -278,31 +328,33 @@ const Dashboard = () => {
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : isTablet ? '1fr 1fr' : '1fr 1fr 1fr', gap: 16 }}>
         <Card>
           <SectionHeader title="Payroll by client" />
-          {[
-            { name: 'Amazon UAE', value: 1840000, pct: 72, color: '#4f8ef7' },
-            { name: 'Noon', value: 970000, pct: 38, color: '#1DB388' },
-            { name: 'Talabat', value: 390000, pct: 15, color: '#7c5ff0' },
-            { name: 'Others', value: 130000, pct: 5, color: '#555c70' },
-          ].map((c) => (
-            <div key={c.name} style={{ marginBottom: 10 }}>
+          {byClient.length === 0 && <EmptyState>No payroll recorded for {monthLabel}.</EmptyState>}
+          {byClient.slice(0, 5).map((c, i) => (
+            <div key={c.clientId || c.name} style={{ marginBottom: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
                 <span style={{ color: 'var(--text2)' }}>{c.name}</span>
-                <span style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
-                  AED {(c.value / 1000000).toFixed(2)}M
-                </span>
+                <span style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>{formatAed(c.value)}</span>
               </div>
               <div style={{ height: 4, background: 'var(--surface3)', borderRadius: 2, overflow: 'hidden' }}>
-                <div style={{ width: c.pct + '%', height: '100%', background: c.color, borderRadius: 2 }} />
+                <div
+                  style={{
+                    width: (maxClientValue ? (c.value / maxClientValue) * 100 : 0) + '%',
+                    height: '100%',
+                    background: CLIENT_COLORS[i % CLIENT_COLORS.length],
+                    borderRadius: 2,
+                  }}
+                />
               </div>
             </div>
           ))}
         </Card>
         <Card>
-          <SectionHeader title="Attendance alerts" action={<Badge variant="danger">{alerts.length} error{alerts.length !== 1 ? 's' : ''}</Badge>} />
+          <SectionHeader title="Attendance alerts" action={<Badge variant="danger">{alertTotal} error{alertTotal !== 1 ? 's' : ''}</Badge>} />
+          {alerts.length === 0 && <EmptyState>No attendance errors for {monthLabel}.</EmptyState>}
           <table style={{ width: '100%' }}>
             <tbody>
               {alerts.map((a) => (
-                <tr key={a.name} style={{ borderBottom: '1px solid var(--border)' }}>
+                <tr key={a.id} style={{ borderBottom: '1px solid var(--border)' }}>
                   <td style={{ padding: '8px 0', fontSize: 12, color: 'var(--text2)' }}>{a.name}</td>
                   <td style={{ padding: '8px 0', textAlign: 'right' }}>
                     <Badge variant="danger">{a.issue}</Badge>
@@ -314,14 +366,15 @@ const Dashboard = () => {
         </Card>
         <Card>
           <SectionHeader title="Invoice status" />
+          {invoices.length === 0 && <EmptyState>No invoices yet.</EmptyState>}
           <table style={{ width: '100%' }}>
             <tbody>
               {invoices.slice(0, 4).map((inv, i) => (
                 <tr key={inv.id || i} style={{ borderBottom: '1px solid var(--border)' }}>
                   <td style={{ padding: '8px 0' }}>
-                    <div style={{ fontSize: 12 }}>{inv.client}</div>
+                    <div style={{ fontSize: 12 }}>{inv.clientId?.name || inv.invoiceNo || 'Invoice'}</div>
                     <div style={{ fontSize: 10, color: 'var(--text3)', fontFamily: 'var(--mono)' }}>
-                      AED {((inv.total || 0) / 1000).toFixed(0)}K
+                      {formatAed(inv.adjustedTotal ?? inv.total ?? 0)}
                     </div>
                   </td>
                   <td style={{ padding: '8px 0', textAlign: 'right' }}>
@@ -339,6 +392,7 @@ const Dashboard = () => {
         <Card>
           <SectionHeader title="Fleet at a glance" />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 4 }}>
+            {fleetSuppliers.length === 0 && <EmptyState>No vehicles added yet.</EmptyState>}
             {fleetSuppliers.map((sup) => {
               const total = sup.total || (sup.assigned + sup.available + sup.maintenance + sup.offHired);
               return (
@@ -390,6 +444,7 @@ const Dashboard = () => {
         </Card>
         <Card>
           <SectionHeader title="Contract alerts" action={<Badge variant="warning">{contractAlerts.length} expiring</Badge>} />
+          {contractAlerts.length === 0 && <EmptyState>No vehicle contracts expiring in the next 30 days.</EmptyState>}
           <table style={{ width: '100%' }}>
             <tbody>
               {contractAlerts.slice(0, 5).map((c) => (
@@ -515,7 +570,7 @@ const Dashboard = () => {
       )}
 
       {/* Fleet at a glance (from API) */}
-      {fleetSummary && (
+      {fleetSummary?.total > 0 && (
         <div>
           <Card>
             <SectionHeader title="Fleet at a glance" />
