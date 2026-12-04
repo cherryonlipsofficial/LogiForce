@@ -335,7 +335,8 @@ function DetailModal({
 export default function SignupRequests() {
   const can = usePlatformCan();
   const canReject = can('platform.signups.review');
-  const canApprove = canReject && can('platform.tenants.create');
+  // The server's rule for POST /billing/signups/:id/approve: it provisions the company and starts its subscription.
+  const canApprove = canReject && can('platform.tenants.create') && can('platform.billing.manage_subscriptions');
   const queryClient = useQueryClient();
   const [tab, setTab] = useState('pending');
   const [modal, setModal] = useState(null); // { kind: 'view' | 'approve' | 'reject', signup }

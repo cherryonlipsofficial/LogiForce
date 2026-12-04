@@ -62,7 +62,7 @@ export default function PlatformApp() {
           <Route path="users" element={<PlatformUsers />} />
           <Route path="access-roles" element={<PlatformAccessRoles />} />
           <Route path="audit" element={<AuditLog />} />
-          <Route path="signups" element={billing(<SignupRequests />)} />
+          <Route path="signups" element={<Allowed perm="platform.signups.review"><SignupRequests /></Allowed>} />
           <Route path="billing/plans" element={billing(<BillingPlans />)} />
           <Route path="billing/subscriptions" element={billing(<BillingSubscriptions />)} />
           <Route path="billing/invoices" element={billing(<BillingInvoices />)} />

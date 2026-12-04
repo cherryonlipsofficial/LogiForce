@@ -2,9 +2,9 @@
  * /api/platform/billing — plans, subscriptions, invoices, payments and billing
  * settings, and the website's sign-ups (docs/SUBSCRIPTION_BILLING.md §7.1,
  * §4.8). Mounted behind protectPlatform; every route checks a platform.billing.*
- * permission, except approving / rejecting a sign-up (platform.signups.review,
- * and platform.tenants.create to approve). Every change is written to the
- * platform audit log by the service it calls.
+ * permission, except the sign-ups (platform.signups.review; approving also
+ * needs platform.tenants.create and platform.billing.manage_subscriptions).
+ * Every change is written to the platform audit log by the service it calls.
  */
 const express = require('express');
 const plans = require('../billing/billingPlans.service');
@@ -27,8 +27,13 @@ const canManageSubscriptions = requirePlatformPermission('platform.billing.manag
 const canRecordPayments = requirePlatformPermission('platform.billing.record_payments');
 const canEditSettings = requirePlatformPermission('platform.billing.settings');
 const canReviewSignups = requirePlatformPermission('platform.signups.review');
-// Approving a sign-up provisions its company.
-const canApproveSignups = [canReviewSignups, requirePlatformPermission('platform.tenants.create')];
+// Approving a sign-up provisions its company and starts its subscription:
+// the same three permissions as POST /api/platform/signup-requests/:id/approve.
+const canApproveSignups = [
+  canReviewSignups,
+  requirePlatformPermission('platform.tenants.create'),
+  requirePlatformPermission('platform.billing.manage_subscriptions'),
+];
 // Giving a company its plan's modules and user limit is a company edit too:
 // it needs what PATCH /api/platform/tenants/:key needs for those fields.
 const canApplyPlanAccess = [
@@ -212,7 +217,7 @@ router.post('/invoices/:id/void', canManageSubscriptions, async (req, res) => {
 
 // POST /billing/invoices/:id/email — send it again; { emailed, error } says how it went
 router.post('/invoices/:id/email', canManageSubscriptions, async (req, res) => {
-  send(res, await invoices.emailInvoice({ invoiceId: req.params.id }));
+  send(res, await invoices.emailInvoice({ invoiceId: req.params.id, actor: actorOf(req), req }));
 });
 
 // POST /billing/invoices/:id/payments — { amount, method, reference?, receivedAt, note? }
@@ -249,8 +254,9 @@ router.patch('/settings', canEditSettings, async (req, res) => {
 
 // ── Website sign-ups (from /api/public/signups; §4.8) ──
 
-// GET /billing/signups?status= — newest first
-router.get('/signups', canView, async (req, res) => send(res, await signups.listSignups(req.query)));
+// GET /billing/signups?status= — newest first. The sign-ups' contact details
+// are for reviewers only, as on GET /api/platform/signup-requests.
+router.get('/signups', canReviewSignups, async (req, res) => send(res, await signups.listSignups(req.query)));
 
 // POST /billing/signups/:id/approve — { key?, companyName?, adminName?, adminEmail?, planKey?, billingCycle?,
 //   trialDays?, discountPercent?, enabledModules?, roleTemplateKeys? }: provision, then subscribe. Safe to retry.

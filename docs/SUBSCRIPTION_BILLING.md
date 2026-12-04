@@ -1,10 +1,11 @@
 # Subscription billing — design and implementation plan
 
-Status: **steps 1–8 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
+Status: **steps 1–9 done** (maths, models, permissions; billing engine: services, job, PDF, email; sign-ups,
 routes and wiring; console and company UI; billing operations: summary, manual issue, plan access, invoice filters;
 the scheduled billing job: invoice first, start-up run, one run per process, suspension through `setTenantStatus`;
 the public website API `/api/public` and sign-up approval from the Billing routes;
-what a company admin sees: `/api/subscription` and the *Subscription & billing* settings tab).
+what a company admin sees: `/api/subscription` and the *Subscription & billing* settings tab;
+the final review: README, permission, audit, race and date fixes).
 
 LogiForce sells itself to companies (tenants) on subscription plans. Clients will pick a plan on the future
 website (Logiforce.com); platform staff approve them in the platform console, and the platform invoices each
@@ -32,8 +33,8 @@ A company with no subscription behaves exactly as today. Concretely:
   does a couple of empty queries and stops. It opens a company database only to count drivers when it issues an
   invoice, and only for a company that has a subscription **and** is `active`.
 - Auto-suspend is **off** by default. Even when on, it only touches companies with a live subscription.
-- Company users see nothing new unless their company has a subscription (then a read-only *Subscription*
-  section appears in Settings, for users who already hold `settings.manage`).
+- Company users see nothing new except, for users who already hold `settings.manage`, a *Subscription & billing*
+  tab in Settings (step 8). Without a subscription it only says *No subscription yet*; with one it is read-only.
 - No company permission is added, so `config/permissions.js`, role templates and role sync are untouched.
 - The Client Support role keeps exactly its current permissions (`test/platformAccess.test.js` pins them). The
   locked Platform Owner role gets the new keys automatically, because its list is `PLATFORM_PERMISSION_KEYS`.
@@ -225,10 +226,15 @@ returns a summary (`due`, `renewed`, `trialsEnded`, `cancelled`, `invoiced`, `sk
 ### 4.4 Change plan / update / cancel (staff)
 
 - **At next renewal**: `pendingChange { planKey, billingCycle, requestedAt }`; replace or clear until renewal.
-  "Re-apply" = change to the same plan and cycle (refreshes the price snapshot).
+  "Re-apply" = change to the same plan and cycle (refreshes the price snapshot). Scheduling and clearing it take the
+  subscription's lock (§3.6), like cancel at period end and its undo, so a renewal running at that moment never
+  applies a cleared change, wipes a new one or ends a subscription whose cancellation was just undone
+  (`409 SUBSCRIPTION_BUSY` while the job holds the lock; the job's own end-of-period update also requires
+  `cancelAtPeriodEnd: true`).
 - **Now**:
   - Trialing: new snapshot (and cycle); no invoice.
-  - Otherwise refused with `409 INVOICE_HAS_PAYMENT` if the current period's invoice has anything paid. A cycle
+  - Otherwise refused with `409 CHANGE_AT_RENEWAL` once the current period is over (the job renews it first) and
+    with `409 INVOICE_HAS_PAYMENT` if the current period's invoice has anything paid. A cycle
     change recomputes the period end from `currentPeriodStart`; if that end is already past, refused with
     `409 CHANGE_AT_RENEWAL`. Under the lock: (1) new snapshot, `rebillInvoiceId` = current invoice,
     `nextBillingAt` = now; (2) void the old invoice (reason `plan_change`, `$unset periodKey`); (3) issue the new
@@ -236,7 +242,8 @@ returns a summary (`due`, `renewed`, `trialsEnded`, `cancelled`, `invoiced`, `sk
 - **Update**: `billingContact`, `discountPercent` (applies from the next invoice), `notes`.
 - **Cancel at period end**: `cancelAtPeriodEnd: true` (+ reason); **undo**: `false`, while still live.
 - **Cancel now**: `status: 'cancelled'`, `cancelledAt`, `cancelReason`, `nextBillingAt: null`, pending change
-  cleared; optionally voids the current period's invoice if nothing is paid on it. The company isn't suspended.
+  cleared; optionally voids the current period's invoice if nothing is paid on it — first, so a void that fails
+  leaves the subscription as it was. The company isn't suspended.
 
 ### 4.5 Overdue, auto-suspend, reactivation (`refreshStanding(subscription, { now, allowSuspend })`)
 
@@ -353,8 +360,10 @@ both review lists and is approved by the same code. Answer `201 { id, status: 'p
 
 Console (`billing/signups.service.js`, routes in `billing.routes.js`):
 
-- `GET /billing/signups?status=` (`platform.billing.view`).
-- `POST /billing/signups/:id/approve` (`platform.signups.review` **and** `platform.tenants.create`) with overrides
+- `GET /billing/signups?status=` (`platform.signups.review`: the sign-ups' contact details are for reviewers, as on
+  `/signup-requests`).
+- `POST /billing/signups/:id/approve` (`platform.signups.review`, `platform.tenants.create` **and**
+  `platform.billing.manage_subscriptions`, as on `/signup-requests/:id/approve`) with overrides
   `{ key, companyName, adminName, adminEmail, planKey, billingCycle, trialDays, discountPercent, enabledModules,
   roleTemplateKeys }` (any other field 400). The rest comes from the last attempt's form, else from the sign-up and
   the chosen plan: modules = the plan's `modules`, or every optional module (`MODULES` − `CORE_MODULES`) when it has
@@ -445,7 +454,7 @@ document doesn't exist yet.
 company, so a company's history includes its billing. Actions: `plan.create|update|activate|deactivate`,
 `subscription.start|update|changePlan|schedulePlanChange|clearPendingChange|dropPendingChange|cancel|scheduleCancel|undoCancel|renew|trialEnded|ended|status`
 (`renew`, `trialEnded` and `ended` — a scheduled cancellation taking effect — are the job's),
-`invoice.issue|void`, `payment.record|reverse`, `billingSettings.update`, `signup.approve|reject`,
+`invoice.issue|void|email` (`email`: sent again by staff, with the address and outcome), `payment.record|reverse`, `billingSettings.update`, `signup.approve|reject`,
 `tenant.suspend|reactivate` (by billing, actor `system:billing`).
 
 ## 6. Permissions (platform only, group *Billing*)
@@ -491,8 +500,8 @@ Platform Owner gets them all automatically. Client Support's defaults are unchan
 | GET, PATCH | `/billing/settings` | `billing.view` / `billing.settings` |
 | GET | `/signup-requests?status=`, `/signup-requests/:id` | `signups.review` |
 | POST | `/signup-requests/:id/approve` `{ ...form }`, `/signup-requests/:id/reject` `{ reason }` | `signups.review` (+ §6) |
-| GET | `/billing/signups?status=` (§4.8) | `billing.view` |
-| POST | `/billing/signups/:id/approve` `{ ...overrides }` (§4.8) | `signups.review` + `tenants.create` |
+| GET | `/billing/signups?status=` (§4.8) | `signups.review` |
+| POST | `/billing/signups/:id/approve` `{ ...overrides }` (§4.8) | `signups.review` + `tenants.create` + `billing.manage_subscriptions` |
 | POST | `/billing/signups/:id/reject` `{ reason }` | `signups.review` |
 
 Errors use the existing `{ success: false, message, code }` shape via `PlatformRequestError`
@@ -682,7 +691,7 @@ The console catches up with steps 5–7. Client only; no server change.
 | File | Change |
 |---|---|
 | `client/src/platform/api/platformApi.js` | `getBillingSummary`, `runBillingJob`, `issueCurrentInvoice`, `listBillingSignups`, `approveBillingSignup`, `rejectBillingSignup` (every `/billing` route now has a function). |
-| `client/src/platform/components/nav.js`, `PlatformApp.jsx` | Sign-ups, Plans, Subscriptions, Invoices and Billing settings all show with `platform.billing.view` (settings stay read-only without `platform.billing.settings`); the routes show a plain message without it. |
+| `client/src/platform/components/nav.js`, `PlatformApp.jsx` | Plans, Subscriptions, Invoices and Billing settings show with `platform.billing.view` (settings stay read-only without `platform.billing.settings`); Sign-ups with `platform.signups.review` (step 9); the routes show a plain message without it. |
 | `client/src/platform/components/billingFormat.js` | `downloadInvoicePdf` (blob → `<invoiceNo>.pdf`), `formatByCurrency`. |
 | `client/src/platform/pages/BillingPlans.jsx` | Columns: prices per cycle, per-driver price, drivers included, users, trial, public, active, subscribers. Modules from `/meta` when readable, else from the plans response. |
 | `client/src/platform/pages/BillingSubscriptions.jsx` | Summary tiles from `/billing/summary` (active, trialing, past due — click to filter — MRR, outstanding, overdue); *Run billing now* (`manage_subscriptions`). |
@@ -691,6 +700,18 @@ The console catches up with steps 5–7. Client only; no server change.
 | `client/src/platform/pages/SignupRequests.jsx` | On `/billing/signups`: Pending (incl. approving) / Approved / Rejected tabs with counts; Approve modal pre-filled from the server's form (subdomain — fixed once provisioned — company, admin, plan, cycle, trial, discount, modules, roles) sent as §4.8 overrides; Reject modal with a reason. |
 | `client/src/platform/pages/BillingSettings.jsx` | A red warning while auto-suspend is on: it suspends companies. |
 | `client/src/platform/components/SubscriptionCard.jsx` | *Put on plan* shows the start date (always today, UTC) and, for users with `tenants.manage_modules` + `tenants.edit`, *Apply the plan's modules and user limit* (`applyPlanAccess`); *Issue current invoice*; *Resume* for a scheduled cancellation; invoice list with a link to the filtered Invoices page. |
+
+### Step 9 — Final review ✅
+
+| File | Change |
+|---|---|
+| `README.md` | *Subscription billing* section (plans, billing in advance, per-driver charges, trials, plan changes, invoices, payments, the job, overdue, auto-suspend, sign-ups, audit), permission rows, `/api/platform/billing/*` and `/api/public` tables with request / response examples, env vars. |
+| `server/src/platform/billing/billingSubscriptions.service.js` | Scheduling / clearing a plan change and scheduling / undoing a cancel take the lock; the job ends a subscription only while `cancelAtPeriodEnd` is still set; plan change "now" refused once the period is over; cancel "now" voids before cancelling. |
+| `server/src/platform/billing/billingInvoices.service.js`, `routes/billing.routes.js` | `invoice.email` audit with the staff actor; `GET /billing/signups` needs `signups.review`; `POST /billing/signups/:id/approve` also needs `billing.manage_subscriptions`. |
+| `server/src/platform/services/tenantAdmin.service.js` | Clearing `suspendedForNonPayment` can't fail a staff status change or skip its audit entry (logged instead). |
+| `client/src/platform/components/billingFormat.js` | `todayIso()` is the user's local date (it was the UTC date: the payment form defaulted to, and capped at, yesterday before 04:00 in Dubai). |
+| `server/test/billingRaces.test.js` | **new.** The above. `billingAccess.test.js` updated for the two permission changes. |
+| `client/src/platform/components/nav.js`, `PlatformApp.jsx`, `pages/SignupRequests.jsx` | Sign-ups page and menu entry need `platform.signups.review` (the page also loads `/signup-requests/:id`); *Approve* also needs `platform.billing.manage_subscriptions`. |
 
 ### Explicitly not touched
 
@@ -702,7 +723,7 @@ The console catches up with steps 5–7. Client only; no server change.
 
 - `cd server && npm test` — the existing suite passes unchanged (only `fakeDb.js` gains features), plus the billing
   tests.
-- `cd client && npm run build` and lint (step 4).
+- `cd client && npx vite build` and eslint on the changed client files.
 - A manual run against a local MongoDB: create a plan, start a subscription on an existing company (first invoice
   + PDF + email in `EMAIL_DEV_LOG` mode), record a payment, run `runBillingCycle` with a faked clock across a
   renewal, approve a sign-up posted with `curl` and `X-Signup-Key`; confirm a company **without** a subscription

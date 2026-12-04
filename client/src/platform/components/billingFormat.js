@@ -22,7 +22,17 @@ export const formatDay = (value) => (value
 /** The last day of a period whose end is exclusive (a period ends where the next starts). */
 export const lastDay = (end) => (end ? new Date(new Date(end).getTime() - 86400000) : null);
 
-export const todayIso = () => new Date().toISOString().slice(0, 10);
+/**
+ * Today's date where the user is, as YYYY-MM-DD (a date input's value). Not
+ * toISOString(): that is the UTC date, a day off for part of every day (in
+ * Dubai, before 04:00 it would still be yesterday). The server reads the
+ * string as that calendar day.
+ */
+export const todayIso = () => {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 
 /** Open an invoice's PDF in a new tab (falls back to a download when pop-ups are blocked). */
 export const openInvoicePdf = async (invoice) => {

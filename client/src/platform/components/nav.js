@@ -2,7 +2,7 @@
 // the pages' requests anyway; this only keeps the menu honest.
 export const NAV = [
   { to: '/platform/companies', label: 'Companies', icon: '▦', any: ['platform.tenants.view'] },
-  { to: '/platform/signups', label: 'Sign-ups', icon: '✉', any: ['platform.billing.view'] },
+  { to: '/platform/signups', label: 'Sign-ups', icon: '✉', any: ['platform.signups.review'] },
   { to: '/platform/billing/plans', label: 'Plans', icon: '☰', any: ['platform.billing.view'] },
   { to: '/platform/billing/subscriptions', label: 'Subscriptions', icon: '↻', any: ['platform.billing.view'] },
   { to: '/platform/billing/invoices', label: 'Invoices', icon: '▤', any: ['platform.billing.view'] },

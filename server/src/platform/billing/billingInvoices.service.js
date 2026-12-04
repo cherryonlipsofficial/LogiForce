@@ -262,11 +262,28 @@ const voidInvoice = async ({ invoiceId, reason, actor = BILLING_ACTOR, req, now 
   return { invoice: saved };
 };
 
-/** Email an invoice again (staff). Never throws for a send failure: see `error`. */
-const emailInvoice = async ({ invoiceId, now = new Date() } = {}) => {
+/**
+ * Email an invoice again (staff), audited as invoice.email with where it went.
+ * Never throws for a send failure: see `error`.
+ */
+const emailInvoice = async ({
+  invoiceId, actor = BILLING_ACTOR, req, now = new Date(),
+} = {}) => {
+  const { PlatformAuditLog } = platformModels.getPlatformModels();
   const invoice = await findInvoiceOr404(invoiceId);
   if (invoice.status === 'void') throw conflict('INVOICE_NOT_OPEN', `${invoice.invoiceNo} is void.`);
-  return deliverInvoice(invoice, now);
+  const result = await deliverInvoice(invoice, now);
+  await PlatformAuditLog.record({
+    actor,
+    action: 'invoice.email',
+    targetType: 'SubscriptionInvoice',
+    targetId: invoice._id,
+    targetKey: invoice.invoiceNo,
+    tenantKey: invoice.tenantKey,
+    after: { to: invoice.billTo?.email || '', emailed: result.emailed, ...(result.error ? { error: result.error } : {}) },
+    req,
+  });
+  return result;
 };
 
 /** The PDF of an invoice. */
