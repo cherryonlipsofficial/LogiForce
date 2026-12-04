@@ -61,6 +61,160 @@ router.get('/payroll-summary', requirePermission('reports.financial'), async (re
   sendSuccess(res, summary);
 });
 
+// GET /api/reports/dashboard-summary — finance overview for the dashboard.
+// Every figure is computed from the tenant's own records, so a new company
+// with no salary runs / invoices gets zeros and empty lists.
+// Optional ?year=&month= — defaults to the latest period that has salary runs
+// (falling back to the current month when there are none).
+router.get('/dashboard-summary', requirePermission('reports.financial'), async (req, res) => {
+  try {
+    const SalaryRun = getModel(req, 'SalaryRun');
+    const Invoice = getModel(req, 'Invoice');
+    const AttendanceRecord = getModel(req, 'AttendanceRecord');
+    const notDeleted = { isDeleted: { $ne: true } };
+
+    let year = parseInt(req.query.year);
+    let month = parseInt(req.query.month);
+    if (!year || !month) {
+      const latest = await SalaryRun.findOne(notDeleted)
+        .sort({ 'period.year': -1, 'period.month': -1 })
+        .select('period')
+        .lean();
+      const now = new Date();
+      year = latest?.period?.year || now.getFullYear();
+      month = latest?.period?.month || now.getMonth() + 1;
+    }
+
+    const shift = (y, m, delta) => {
+      const d = new Date(y, m - 1 + delta, 1);
+      return { year: d.getFullYear(), month: d.getMonth() + 1 };
+    };
+    const periodMatch = (p) => ({ ...notDeleted, 'period.year': p.year, 'period.month': p.month });
+    const current = { year, month };
+    const previous = shift(year, month, -1);
+    const trendStart = shift(year, month, -5);
+
+    const totalsFor = async (p) => {
+      const [row] = await SalaryRun.aggregate([
+        { $match: periodMatch(p) },
+        {
+          $group: {
+            _id: null,
+            gross: { $sum: { $ifNull: ['$grossSalary', 0] } },
+            deductions: { $sum: { $ifNull: ['$totalDeductions', 0] } },
+            net: { $sum: { $ifNull: ['$netSalary', 0] } },
+            drivers: { $addToSet: '$driverId' },
+          },
+        },
+        { $project: { _id: 0, gross: 1, deductions: 1, net: 1, driverCount: { $size: '$drivers' } } },
+      ]);
+      return row || { gross: 0, deductions: 0, net: 0, driverCount: 0 };
+    };
+
+    const trendMatch = {
+      ...notDeleted,
+      $expr: {
+        $and: [
+          { $gte: [{ $add: [{ $multiply: ['$period.year', 12] }, '$period.month'] }, trendStart.year * 12 + trendStart.month] },
+          { $lte: [{ $add: [{ $multiply: ['$period.year', 12] }, '$period.month'] }, year * 12 + month] },
+        ],
+      },
+    };
+
+    const [totals, prevTotals, trendRows, deductionRows, clientRows, invoiceRows, attendanceRows, attendanceErrorCount] = await Promise.all([
+      totalsFor(current),
+      totalsFor(previous),
+      SalaryRun.aggregate([
+        { $match: trendMatch },
+        {
+          $group: {
+            _id: { year: '$period.year', month: '$period.month' },
+            gross: { $sum: { $ifNull: ['$grossSalary', 0] } },
+            net: { $sum: { $ifNull: ['$netSalary', 0] } },
+          },
+        },
+      ]),
+      SalaryRun.aggregate([
+        { $match: periodMatch(current) },
+        { $unwind: '$deductions' },
+        { $group: { _id: '$deductions.type', value: { $sum: { $ifNull: ['$deductions.amount', 0] } } } },
+        { $match: { value: { $gt: 0 } } },
+        { $sort: { value: -1 } },
+      ]),
+      SalaryRun.aggregate([
+        { $match: periodMatch(current) },
+        { $group: { _id: '$clientId', value: { $sum: { $ifNull: ['$grossSalary', 0] } } } },
+        { $lookup: { from: 'clients', localField: '_id', foreignField: '_id', as: 'client' } },
+        { $unwind: { path: '$client', preserveNullAndEmptyArrays: true } },
+        { $project: { _id: 0, clientId: '$_id', name: { $ifNull: ['$client.name', 'Unassigned'] }, value: 1 } },
+        { $sort: { value: -1 } },
+      ]),
+      Invoice.aggregate([
+        { $match: { ...notDeleted, status: { $in: ['sent', 'overdue'] } } },
+        {
+          $group: {
+            _id: '$status',
+            count: { $sum: 1 },
+            amount: {
+              $sum: {
+                $subtract: [
+                  { $ifNull: ['$adjustedTotal', { $ifNull: ['$total', 0] }] },
+                  { $ifNull: ['$amountReceived', 0] },
+                ],
+              },
+            },
+          },
+        },
+      ]),
+      AttendanceRecord.find({ ...periodMatch(current), status: 'error' })
+        .populate('driverId', 'fullName employeeCode')
+        .limit(5)
+        .lean(),
+      AttendanceRecord.countDocuments({ ...periodMatch(current), status: 'error' }),
+    ]);
+
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const trend = [];
+    for (let i = -5; i <= 0; i++) {
+      const p = shift(year, month, i);
+      const row = trendRows.find((r) => r._id.year === p.year && r._id.month === p.month);
+      trend.push({ month: MONTHS[p.month - 1], year: p.year, gross: row?.gross || 0, net: row?.net || 0 });
+    }
+
+    const pctChange = (cur, prev) => (prev ? ((cur - prev) / prev) * 100 : null);
+    const invoiceBucket = (s) => invoiceRows.find((r) => r._id === s) || { count: 0, amount: 0 };
+    const sent = invoiceBucket('sent');
+    const overdue = invoiceBucket('overdue');
+
+    sendSuccess(res, {
+      period: current,
+      totals: {
+        ...totals,
+        grossChangePct: pctChange(totals.gross, prevTotals.gross),
+        deductionsChangePct: pctChange(totals.deductions, prevTotals.deductions),
+      },
+      trend,
+      deductions: deductionRows.map((d) => ({ name: d._id || 'Other', value: d.value })),
+      byClient: clientRows,
+      outstandingInvoices: {
+        amount: sent.amount + overdue.amount,
+        pending: sent.count,
+        overdue: overdue.count,
+      },
+      attendanceAlerts: {
+        total: attendanceErrorCount,
+        items: attendanceRows.map((a) => ({
+          id: a._id,
+          name: a.driverId?.fullName || a.rawEmployeeCode || 'Unknown driver',
+          issue: a.issues?.[0] || 'Error',
+        })),
+      },
+    });
+  } catch (err) {
+    sendError(res, err.message, 500);
+  }
+});
+
 // GET /api/reports/project-pipeline — 5 most recently active projects with stats
 router.get('/project-pipeline', requirePermission('reports.view'), async (req, res) => {
   try {

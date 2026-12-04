@@ -316,7 +316,7 @@ const grossSalary = financialSummary?.grossSalary || d.baseSalary || 0;
         >
           <div>
             <div style={{ fontSize: 10, color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>
-              March 2026 net pay
+              {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })} net pay
             </div>
             <div style={{ fontSize: 22, fontWeight: 600, color: '#4ade80', letterSpacing: '-0.5px' }}>
               AED {n(netSalary.toLocaleString())}
