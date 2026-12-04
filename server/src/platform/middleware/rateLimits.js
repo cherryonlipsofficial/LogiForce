@@ -1,5 +1,6 @@
 /**
- * Rate limits for the public platform auth routes (sign-in and set-password).
+ * Rate limits for the public platform routes: sign-in, set-password and the
+ * website's sign-up routes.
  *
  * They key on req.ip, which is the real client IP only because server.js sets
  * app.set('trust proxy', 1) (one proxy in front: Render, or nginx in
@@ -42,4 +43,10 @@ const otpLimiter = rateLimit({ ...base, limit: 10 });
 // GET/POST /auth/set-password share one budget: 10 per 15 min per IP.
 const setPasswordLimiter = rateLimit({ ...base, limit: 10 });
 
-module.exports = { loginIpLimiter, loginIpEmailLimiter, otpLimiter, setPasswordLimiter };
+// /public/* (the website's server calls them for its visitors, so mostly one
+// IP): 300 per 15 min per IP, which still makes guessing X-Signup-Key useless.
+const publicSignupLimiter = rateLimit({ ...base, limit: 300 });
+
+module.exports = {
+  loginIpLimiter, loginIpEmailLimiter, otpLimiter, setPasswordLimiter, publicSignupLimiter,
+};

@@ -67,6 +67,10 @@ router.get('/auth/set-password/:token', setPasswordLimiter, handle((req) =>
 router.post('/auth/set-password', setPasswordLimiter, handle((req) =>
   platformUsers.setPlatformPasswordWithToken({ token: req.body?.token, password: req.body?.password, req })));
 
+// ── Public: /api/platform/public (the website's server, X-Signup-Key) ──
+
+router.use('/public', require('./routes/public.routes'));
+
 // ── Protected: everything below needs a platform token ──
 
 router.use(protectPlatform);
@@ -101,6 +105,8 @@ router.use('/role-templates', require('./routes/roleTemplates.routes'));
 const platformAccessRoutes = require('./routes/platformUsers.routes');
 router.use('/users', platformAccessRoutes.users);
 router.use('/roles', platformAccessRoutes.roles);
+router.use('/billing', require('./routes/billing.routes'));
+router.use('/signup-requests', require('./routes/signupRequests.routes'));
 
 // GET /api/platform/audit-logs?page=&limit=&action=&targetType=&targetKey=&actor=&from=&to=
 router.get('/audit-logs', canReadAudit, handle((req) => platformAudit.listAuditLogs(req.query)));

@@ -118,6 +118,7 @@ const createApp = () => {
   app.use('/api', require('./modules/compliance/guaranteePassport.routes'));
   app.use('/api/notifications', require('./modules/shared/notifications.routes'));
   app.use('/api/settings', require('./modules/shared/settings.routes'));
+  app.use('/api/billing', require('./modules/shared/billing.routes'));
   app.use('/api/simcards', require('./modules/telecom/simcards.routes'));
   app.use('/api/driver-clearance', require('./modules/compliance/driverClearance.routes'));
   app.use('/api/driver-visas', require('./modules/compliance/driverVisas.routes'));

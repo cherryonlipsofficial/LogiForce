@@ -69,6 +69,30 @@ const PLATFORM_PERMISSIONS = Object.freeze({
     label: 'View audit log', group: 'Audit',
     description: 'Read the platform audit log',
   },
+  'platform.billing.view': {
+    label: 'View billing', group: 'Billing',
+    description: 'See plans, subscriptions, invoices and payments; download invoice PDFs',
+  },
+  'platform.billing.manage_plans': {
+    label: 'Manage plans', group: 'Billing',
+    description: 'Create and edit subscription plans and their prices',
+  },
+  'platform.billing.manage_subscriptions': {
+    label: 'Manage subscriptions', group: 'Billing',
+    description: 'Start, change and cancel company subscriptions; void unpaid invoices',
+  },
+  'platform.billing.record_payments': {
+    label: 'Record payments', group: 'Billing',
+    description: 'Record payments received against invoices',
+  },
+  'platform.billing.settings': {
+    label: 'Billing settings', group: 'Billing',
+    description: 'Seller details, VAT, payment terms, invoice numbering and auto-suspend',
+  },
+  'platform.signups.review': {
+    label: 'Review sign-ups', group: 'Billing',
+    description: 'See website sign-up requests and approve or reject them',
+  },
 });
 
 const PLATFORM_PERMISSION_KEYS = Object.freeze(Object.keys(PLATFORM_PERMISSIONS));

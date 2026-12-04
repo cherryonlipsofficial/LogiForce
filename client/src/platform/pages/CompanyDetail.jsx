@@ -16,6 +16,7 @@ import Modal from '../../components/ui/Modal';
 import LoadingSpinner from '../../components/ui/LoadingSpinner';
 import Toggle from '../components/Toggle';
 import TenantStatusBadge from '../components/TenantStatusBadge';
+import SubscriptionCard from '../components/SubscriptionCard';
 import {
   sectionTitle, inputStyle, labelStyle, tableStyle, thStyle, tdStyle,
   errorBox, noteBox, okBox, formatDate, formatDateTime,
@@ -329,6 +330,8 @@ export default function CompanyDetail() {
       {tenant.status === 'archived' && <div style={noteBox}>This company is archived. Its users can&apos;t sign in; its data is kept.</div>}
 
       <DetailsCard key={`${tenant.updatedAt}`} tenant={tenant} canEdit={canEditDetails} onSaved={applyTenant} />
+
+      {can('platform.billing.view') && tenant.status !== 'provisioning' && <SubscriptionCard tenant={tenant} />}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16, alignItems: 'start' }}>
         {/* Modules */}

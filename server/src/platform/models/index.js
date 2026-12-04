@@ -19,13 +19,27 @@ const PLATFORM_MODELS = Object.freeze([
     schema: require('./PlatformLoginChallenge').schema,
     collection: 'platform_login_challenges',
   },
+  // Subscription billing
+  { name: 'SubscriptionPlan', schema: require('./SubscriptionPlan').schema, collection: 'subscription_plans' },
+  { name: 'TenantSubscription', schema: require('./TenantSubscription').schema, collection: 'tenant_subscriptions' },
+  {
+    name: 'SubscriptionInvoice',
+    schema: require('./SubscriptionInvoice').schema,
+    collection: 'subscription_invoices',
+  },
+  { name: 'SignupRequest', schema: require('./SignupRequest').schema, collection: 'signup_requests' },
+  { name: 'BillingSettings', schema: require('./BillingSettings').schema, collection: 'platform_billing_settings' },
+  { name: 'PlatformCounter', schema: require('./PlatformCounter').schema, collection: 'platform_counters' },
 ]);
 
 /**
  * @returns {{ Tenant: import('mongoose').Model, RoleTemplate: import('mongoose').Model,
  *             PlatformUser: import('mongoose').Model, PlatformRole: import('mongoose').Model,
  *             PlatformAuditLog: import('mongoose').Model,
- *             PlatformLoginChallenge: import('mongoose').Model }}
+ *             PlatformLoginChallenge: import('mongoose').Model,
+ *             SubscriptionPlan: import('mongoose').Model, TenantSubscription: import('mongoose').Model,
+ *             SubscriptionInvoice: import('mongoose').Model, SignupRequest: import('mongoose').Model,
+ *             BillingSettings: import('mongoose').Model, PlatformCounter: import('mongoose').Model }}
  * Throws if the platform DB isn't connected yet (call connectPlatformDb() first).
  */
 const getPlatformModels = () => {

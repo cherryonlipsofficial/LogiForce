@@ -12,7 +12,10 @@
 const { Schema } = require('mongoose');
 
 const APPEND_ONLY_MESSAGE = 'Audit log is append-only';
-const TARGET_TYPES = Object.freeze(['Tenant', 'RoleTemplate', 'PlatformUser', 'PlatformRole']);
+const TARGET_TYPES = Object.freeze([
+  'Tenant', 'RoleTemplate', 'PlatformUser', 'PlatformRole',
+  'SubscriptionPlan', 'Subscription', 'SubscriptionInvoice', 'SignupRequest', 'BillingSettings',
+]);
 
 // Keys removed from before/after snapshots at any depth: passwordHash, password,
 // token and anything else whose name contains "password" or "token"
@@ -120,7 +123,7 @@ const stripSensitive = (value, seen = new WeakSet()) => {
  * @param {object}  entry
  * @param {{userId?: ObjectId|null, email: string}} entry.actor  { userId: null, email: 'system' } for scripts
  * @param {string}  entry.action      e.g. 'tenant.create'
- * @param {string}  entry.targetType  'Tenant' | 'RoleTemplate' | 'PlatformUser'
+ * @param {string}  entry.targetType  one of TARGET_TYPES, e.g. 'Tenant', 'SubscriptionInvoice'
  * @param {ObjectId} entry.targetId
  * @param {string}  [entry.targetKey] tenant key, role key or email
  * @param {string}  [entry.tenantKey] company concerned; defaults to targetKey for a Tenant target

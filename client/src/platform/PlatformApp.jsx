@@ -11,6 +11,11 @@ import PlatformRoles from './pages/PlatformRoles';
 import PlatformUsers from './pages/PlatformUsers';
 import PlatformAccessRoles from './pages/PlatformAccessRoles';
 import AuditLog from './pages/AuditLog';
+import SignupRequests from './pages/SignupRequests';
+import BillingSubscriptions from './pages/BillingSubscriptions';
+import BillingInvoices from './pages/BillingInvoices';
+import BillingPlans from './pages/BillingPlans';
+import BillingSettings from './pages/BillingSettings';
 import { usePlatformCan } from './hooks/usePlatformPermission';
 
 // The first page this user may open.
@@ -44,6 +49,11 @@ export default function PlatformApp() {
           <Route path="users" element={<PlatformUsers />} />
           <Route path="access-roles" element={<PlatformAccessRoles />} />
           <Route path="audit" element={<AuditLog />} />
+          <Route path="signups" element={<SignupRequests />} />
+          <Route path="billing/subscriptions" element={<BillingSubscriptions />} />
+          <Route path="billing/invoices" element={<BillingInvoices />} />
+          <Route path="billing/plans" element={<BillingPlans />} />
+          <Route path="billing/settings" element={<BillingSettings />} />
           <Route path="*" element={<Navigate to="/platform" replace />} />
         </Route>
       </Routes>

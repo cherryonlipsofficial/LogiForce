@@ -61,3 +61,44 @@ export const deletePlatformRole = (key) => platformAxios.delete(`/roles/${encode
 // ── Audit log ──
 export const listAuditLogs = (params) => platformAxios.get('/audit-logs', { params }).then(data);
 export const listAuditActions = () => platformAxios.get('/audit-logs/actions').then(data);
+
+// ── Billing (docs/SUBSCRIPTION_BILLING.md §7.1) ──
+const enc = encodeURIComponent;
+export const listBillingPlans = () => platformAxios.get('/billing/plans').then(data);
+export const createBillingPlan = (body) => platformAxios.post('/billing/plans', body).then(data);
+export const updateBillingPlan = (key, body) => platformAxios.patch(`/billing/plans/${enc(key)}`, body).then(data);
+export const setBillingPlanActive = (key, active) =>
+  platformAxios.post(`/billing/plans/${enc(key)}/${active ? 'activate' : 'deactivate'}`).then(data);
+
+export const listSubscriptions = (params) => platformAxios.get('/billing/subscriptions', { params }).then(data);
+export const getSubscription = (tenantKey) => platformAxios.get(`/billing/subscriptions/${enc(tenantKey)}`).then(data);
+export const startSubscription = (body) => platformAxios.post('/billing/subscriptions', body).then(data);
+export const updateSubscription = (tenantKey, body) =>
+  platformAxios.patch(`/billing/subscriptions/${enc(tenantKey)}`, body).then(data);
+export const changeSubscriptionPlan = (tenantKey, body) =>
+  platformAxios.post(`/billing/subscriptions/${enc(tenantKey)}/change-plan`, body).then(data);
+export const clearPendingPlanChange = (tenantKey) =>
+  platformAxios.delete(`/billing/subscriptions/${enc(tenantKey)}/pending-change`).then(data);
+export const cancelSubscription = (tenantKey, body) =>
+  platformAxios.post(`/billing/subscriptions/${enc(tenantKey)}/cancel`, body).then(data);
+export const undoCancelSubscription = (tenantKey) =>
+  platformAxios.post(`/billing/subscriptions/${enc(tenantKey)}/undo-cancel`).then(data);
+
+export const listBillingInvoices = (params) => platformAxios.get('/billing/invoices', { params }).then(data);
+export const getBillingInvoice = (id) => platformAxios.get(`/billing/invoices/${enc(id)}`).then(data);
+export const getBillingInvoicePdf = (id) =>
+  platformAxios.get(`/billing/invoices/${enc(id)}/pdf`, { responseType: 'blob' }).then(data);
+export const voidBillingInvoice = (id, reason) => platformAxios.post(`/billing/invoices/${enc(id)}/void`, { reason }).then(data);
+export const emailBillingInvoice = (id) => platformAxios.post(`/billing/invoices/${enc(id)}/email`).then(data);
+export const recordBillingPayment = (id, body) => platformAxios.post(`/billing/invoices/${enc(id)}/payments`, body).then(data);
+export const reverseBillingPayment = (id, paymentId, reason) =>
+  platformAxios.post(`/billing/invoices/${enc(id)}/payments/${enc(paymentId)}/reverse`, { reason }).then(data);
+
+export const getBillingSettings = () => platformAxios.get('/billing/settings').then(data);
+export const updateBillingSettings = (body) => platformAxios.patch('/billing/settings', body).then(data);
+
+// ── Website sign-ups ──
+export const listSignupRequests = (params) => platformAxios.get('/signup-requests', { params }).then(data);
+export const getSignupRequest = (id) => platformAxios.get(`/signup-requests/${enc(id)}`).then(data);
+export const approveSignupRequest = (id, form) => platformAxios.post(`/signup-requests/${enc(id)}/approve`, form).then(data);
+export const rejectSignupRequest = (id, reason) => platformAxios.post(`/signup-requests/${enc(id)}/reject`, { reason }).then(data);
